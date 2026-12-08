@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { getCurrentWindow } from '@tauri-apps/api/window'
+import { glass, moveOrb } from './orb.js'
 import './style.css'
 
 const container = document.querySelector('#app')
@@ -55,6 +55,7 @@ let error = ''
 let serial = 0
 let changing = false
 let docked = false
+let startupSaving = false
 
 function preferredBucket() { return view.buckets?.[prefs.group] ?? view.buckets?.[0] }
 function remaining() {
@@ -67,7 +68,7 @@ function ball() {
   return '<button data-action="toggle" class="orb" style="--arc:'+ (n??0)*3.6 +
     'deg" title="'+safe(docked?'恢复悬浮球':label+(view.quotaAt?' · '+time(view.quotaAt):''))+
     '" aria-label="'+safe(docked?'恢复悬浮球':label+'，展开或收起用量面板')+
-    '"><span class="orb-ring"></span><strong>'+safe(pct(n))+'</strong></button>'
+    '">'+glass+'<span class="orb-label-clip"><span class="orb-readout"><span class="orb-ring"></span><strong>'+safe(pct(n))+'</strong></span></span></button>'
 }
 
 function control(action, label, text, state) {
@@ -217,12 +218,13 @@ function sync() {
       '<option value="'+value+'"'+(prefs.syncHours===value?' selected':'')+'>'+label+'</option>').join('')+
     '</select><label class="switch"><input type="checkbox" role="switch" id="sync-on-start" '+(prefs.syncOnStart?'checked':'')+
     '><span>启动时同步</span></label></div>'+
+    '<label class="setup startup-setting" for="startup"><span>开机启动</span><input type="checkbox" role="switch" id="startup" '+
+    (flags.autostart?'checked ':'')+(startupSaving?'disabled':'')+'></label>'+
     '<p class="status-line"><i class="status-dot '+(view.state==='online'?'green':'')+'"></i>'+
     safe(states[view.state]??states.pending)+'</p><dl>'+items.map(([label,value])=>'<div><dt>'+label+'</dt><dd>'+safe(value)+'</dd></div>').join('')+'</dl>'+
     '<h3>官方 Token 汇总</h3>'+stats([['今天 · UTC',short(official?.today)],['30 天 · UTC',short(official?.last30)],
       ['累计',short(official?.total),full(official?.total)],['其他设备',short(official?.other),full(official?.other)]])+
-    '<p class="hint">'+safe(explanation)+'</p>'+
-    '<div class="setup"><label><input type="checkbox" id="startup" '+(flags.autostart?'checked':'')+'> Windows 登录时启动</label></div></section>'
+    '<p class="hint">'+safe(explanation)+'</p></section>'
 }
 function body() {
   if (tab==='sync') return sync()
@@ -282,6 +284,7 @@ async function load() {
     if (current!==serial || changing) return
     prefs=result.settings
     view=result.view
+    if(startupSaving) result.autostart=flags.autostart
     flags=result
     error=''
     render()
@@ -367,7 +370,7 @@ container.addEventListener('click', async (ev)=>{
   }
   switch(button.dataset.action) {
     case 'toggle':
-      if (!dragged) await toggle()
+      if (panel || !dragged || ev.detail===0) await toggle()
       break
     case 'theme':
       await update({theme:prefs.theme==='dark'?'light':'dark'})
@@ -402,9 +405,17 @@ container.addEventListener('change', async (ev)=>{
     } catch { error='保存同步设置失败'; render() }
   }
   if(el.id==='startup'&&native) {
-    try { flags.autostart=await invoke('startup',{enabled:el.checked}) }
-    catch { error='无法更改 Windows 登录启动设置' }
-    render()
+    startupSaving=true
+    el.disabled=true
+    try {
+      flags.autostart=await invoke('startup',{enabled:el.checked})
+      error=''
+    } catch { error='无法更改开机启动设置' }
+    finally {
+      startupSaving=false
+      serial+=1
+      render()
+    }
   }
 })
 container.addEventListener('submit', async (ev)=>{
@@ -435,38 +446,53 @@ window.addEventListener('keydown',(ev)=>{
 
 let pointer
 let dragged=false
-let savePosition
-let settlePending=false
+let dragRequest=Promise.resolve()
+function queueDrag(phase, grab) {
+  dragRequest=dragRequest.then(()=>invoke('drag_windows',{phase, grab}))
+    .catch(error=>console.error('Window drag failed', error))
+  return dragRequest
+}
+function moveDrag(gesture) {
+  if (gesture.moving) {
+    gesture.pending=true
+    return
+  }
+  gesture.moving=true
+  gesture.pending=false
+  void queueDrag('move').then(()=>{
+    gesture.moving=false
+    if (pointer===gesture && gesture.pending) moveDrag(gesture)
+  })
+}
 container.addEventListener('pointerdown',(ev)=>{
-  if (ev.button!==0) return
+  if (ev.button!==0 || !ev.isPrimary) return
   dragged=false
-  if (!native || docked || !ev.target.closest(panel?'.titlebar h1':'.orb')) return
-  pointer={x:ev.clientX,y:ev.clientY}
+  const handle=ev.target.closest(panel?'.titlebar h1':'.orb')
+  if (!native || docked || !handle || ev.pointerType!=='mouse') return
+  pointer={id:ev.pointerId,x:ev.clientX,y:ev.clientY,scale:window.devicePixelRatio}
+  // The panel can re-render during a gesture. The container survives those updates.
+  const capture=panel ? container : handle
+  capture.setPointerCapture(ev.pointerId)
 })
 window.addEventListener('pointermove',(ev)=>{
-  if(!pointer||!ev.buttons||Math.hypot(ev.clientX-pointer.x,ev.clientY-pointer.y)<5) return
-  pointer=null
-  dragged=true
-  settlePending=!panel
-  getCurrentWindow().startDragging().catch(()=>{ settlePending=false })
-})
-window.addEventListener('pointerup',()=>{pointer=null})
-if(native&&!panel) {
-  const settle=async()=>{
-    settlePending=false
-    try {
-      if (!await invoke('save_anchor')) {
-        settlePending=true
-        clearTimeout(savePosition)
-        savePosition=setTimeout(settle,120)
-      }
-    } catch { /* A subsequent drag can save the position. */ }
+  if (pointer?.id!==ev.pointerId || !(ev.buttons&1)) return
+  if (!dragged) {
+    if (Math.hypot(ev.clientX-pointer.x,ev.clientY-pointer.y)*pointer.scale<5) return
+    dragged=true
+    void queueDrag('start',[pointer.x,pointer.y].map(value=>Math.round(value*pointer.scale)))
+    return
   }
-  getCurrentWindow().onMoved(()=>{
-    if (!settlePending) return
-    clearTimeout(savePosition)
-    savePosition=setTimeout(settle,120)
-  }).catch(()=>{})
+  moveDrag(pointer)
+})
+function finishDrag(ev) {
+  if (pointer?.id!==ev.pointerId) return
+  pointer=null
+  if (dragged) void queueDrag(ev.type==='pointerup'?'finish':'cancel')
+}
+window.addEventListener('pointerup',finishDrag)
+window.addEventListener('pointercancel',finishDrag)
+window.addEventListener('lostpointercapture',finishDrag)
+if(native&&!panel) {
   window.addEventListener('contextmenu',(ev)=>{
     ev.preventDefault()
     void invoke('ball_menu')
@@ -486,11 +512,13 @@ if(native) {
     }, {target:{kind:'WebviewWindow',label:'panel'}})
     void animatePanel(await invoke('panel_motion_state'))
   } else {
-    await listen('ball-dock',({payload:[x,y]})=>{
-      docked=Boolean(x||y)
-      container.style.setProperty('--dock-x',x+'px')
-      container.style.setProperty('--dock-y',y+'px')
+    await listen('ball-dock',async({payload:{side,hidden,generation}})=>{
+      docked=hidden
       render()
+      try {
+        await moveOrb(container.querySelector('.orb'),side,hidden)
+        await invoke('ball_dock_finished',{generation})
+      } catch { /* A new motion cancels the previous one. */ }
     }, {target:{kind:'WebviewWindow',label:'ball'}})
   }
   await load()

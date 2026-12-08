@@ -10,7 +10,7 @@ Usage Ball is a Tauri desktop widget for Windows. It shows quota, local token ac
 
 1. Open [GitHub Releases](https://github.com/arklee9007/usage-ball/releases) and download the [Batch 2 Windows x64 installer](https://github.com/arklee9007/usage-ball/releases/download/v1.0.1-batch2/Usage-Ball-1.0.1-x64-batch2-setup.exe).
 2. Run the installer and open **Usage Ball** from the desktop shortcut. Installation requires administrator privileges and installs WebView2 if needed.
-3. To upgrade, quit Usage Ball from the orb menu and run the installer. The usage database lives at `%LOCALAPPDATA%\Usage Ball Data\usage-v1.sqlite3`. Use `/S /UPDATE` for a silent upgrade. Add `/AUTOSTART` if you want a fresh silent installation to start at Windows sign-in.
+3. To upgrade, quit Usage Ball from the orb menu and run the installer. The usage database lives at `%LOCALAPPDATA%\Usage Ball Data\usage-v1.sqlite3`. Use `/S /UPDATE` for a silent upgrade. New installations start at Windows sign-in by default. Upgrades preserve the existing setting.
 
 ## Usage
 

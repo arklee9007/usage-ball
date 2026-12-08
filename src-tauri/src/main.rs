@@ -26,7 +26,8 @@ const BALL: f64 = 66.0;
 const PANEL_SCALE: f64 = std::f64::consts::FRAC_1_SQRT_2;
 const PANEL_MAX_WIDTH: f64 = 1000.0;
 const PANEL_MAX_HEIGHT: f64 = 750.0;
-const DOCK_SHIFT: f64 = BALL - 11.0;
+const DOCK_WIDTH: f64 = 11.0;
+const DOCK_LENGTH: f64 = 44.0;
 
 enum SyncRequest {
     Now,
@@ -41,10 +42,29 @@ struct App {
     ready: Mutex<Vec<String>>,
     panel: Mutex<PanelState>,
     dock: Mutex<DockState>,
+    drag: Mutex<Option<WindowDrag>>,
     menu: Menu<tauri::Wry>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
+struct WindowDrag {
+    from_panel: bool,
+    grab: PhysicalPosition<i32>,
+    ball: PhysicalPosition<i32>,
+    panel: Option<PhysicalPosition<i32>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum DragPhase {
+    Start,
+    Move,
+    Finish,
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 enum Edge {
     Left,
     Right,
@@ -52,22 +72,18 @@ enum Edge {
     Bottom,
 }
 
-impl Edge {
-    fn shift(self) -> [f64; 2] {
-        match self {
-            Self::Left => [-DOCK_SHIFT, 0.0],
-            Self::Right => [DOCK_SHIFT, 0.0],
-            Self::Top => [0.0, -DOCK_SHIFT],
-            Self::Bottom => [0.0, DOCK_SHIFT],
-        }
-    }
+#[derive(Clone, Copy, Serialize)]
+struct DockMotion {
+    side: Edge,
+    hidden: bool,
+    generation: u32,
 }
 
 #[derive(Default)]
 struct DockState {
     edge: Option<Edge>,
-    generation: u64,
-    masked: bool,
+    generation: u32,
+    settled: bool,
 }
 
 #[derive(Clone, Copy, Default, Serialize)]
@@ -276,12 +292,15 @@ fn startup(app: AppHandle, enabled: bool) -> Result<bool, String> {
         RegKey,
     };
     let root = RegKey::predef(HKEY_CURRENT_USER);
-    let key = root
-        .open_subkey_with_flags(
-            r"Software\Microsoft\Windows\CurrentVersion\Run",
-            KEY_QUERY_VALUE | KEY_SET_VALUE,
-        )
-        .map_err(message)?;
+    let key = if enabled {
+        root.create_subkey(RUN_KEY).map_err(message)?.0
+    } else {
+        match root.open_subkey_with_flags(RUN_KEY, KEY_QUERY_VALUE | KEY_SET_VALUE) {
+            Ok(key) => key,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(message(error)),
+        }
+    };
     let exe = std::env::current_exe().map_err(message)?;
     let exe = exe.to_string_lossy();
     if enabled && !autostart_value(&app).unwrap_or(false) {
@@ -320,10 +339,16 @@ fn menu_action(app: &AppHandle, event: tauri::menu::MenuEvent) {
     }
 }
 
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
 fn autostart_value(_: &AppHandle) -> std::io::Result<bool> {
     use winreg::{enums::HKEY_CURRENT_USER, RegKey};
     let root = RegKey::predef(HKEY_CURRENT_USER);
-    let key = root.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
+    let key = match root.open_subkey(RUN_KEY) {
+        Ok(key) => key,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
     let exe = std::env::current_exe()?;
     Ok(["UsageBall", "Usage Ball"].into_iter().any(|name| {
         key.get_value::<String, _>(name).is_ok_and(|value| {
@@ -438,9 +463,26 @@ fn verify_batch2(
     wait_until(|| Ok(visible_ball_size(ball)?.width < full.width / 3))?;
     let strip = visible_ball_size(ball)?;
     ball.eval("document.querySelector('.orb').click()")?;
-    wait_until(|| Ok(visible_ball_size(ball)? == full))?;
+    wait_until(|| {
+        Ok(state.dock.lock().map_err(message)?.settled && visible_ball_size(ball)? == full)
+    })?;
     let strip_click_kept_panel_closed = !panel.is_visible()?;
     ball.set_position(position)?;
+
+    let startup_before = autostart_value(app)?;
+    app.emit_to("panel", "open-sync-settings", ())?;
+    let startup_check = (|| -> store::Result<()> {
+        let click_startup = "{ const clickWhenReady = () => { const input = document.querySelector('#startup'); if (input && !input.disabled) input.click(); else setTimeout(clickWhenReady, 40); }; clickWhenReady(); }";
+        panel.eval(click_startup)?;
+        wait_until(|| Ok(autostart_value(app)? != startup_before))?;
+        panel.eval(click_startup)?;
+        wait_until(|| Ok(autostart_value(app)? == startup_before))?;
+        Ok(())
+    })();
+    if startup_check.is_err() && autostart_value(app)? != startup_before {
+        startup(app.clone(), startup_before)?;
+    }
+    startup_check?;
 
     let (tx, rx) = mpsc::channel();
     ball.with_webview(move |webview| unsafe {
@@ -463,6 +505,8 @@ fn verify_batch2(
         "pinToggledAndRestored": true,
         "orbStrip": strip,
         "stripClickKeptPanelClosed": strip_click_kept_panel_closed,
+        "startupToggledAndRestored": true,
+        "startupBefore": startup_before,
         "webviewMenuDisabled": webview_menu_disabled,
         "menuItems": menu,
     }))
@@ -588,38 +632,39 @@ fn mask_ball(ball: &WebviewWindow, scale: f64) -> store::Result<tauri::PhysicalS
     let app = ball.app_handle();
     let state = app.state::<App>();
     let dock = state.dock.lock().map_err(message)?;
-    apply_ball_mask(ball, scale, dock.edge, dock.masked)
+    apply_ball_mask(ball, scale, dock.edge, dock.settled)
 }
 
 fn apply_ball_mask(
     ball: &WebviewWindow,
     scale: f64,
     edge: Option<Edge>,
-    masked: bool,
+    settled: bool,
 ) -> store::Result<tauri::PhysicalSize<u32>> {
     use windows_sys::Win32::Graphics::Gdi::{
-        CombineRgn, CreateEllipticRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_AND,
+        CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn,
     };
     let size = tauri::LogicalSize::new(BALL, BALL).to_physical::<u32>(scale);
     let hwnd = ball.hwnd()?.0;
     let width = size.width as i32;
     let height = size.height as i32;
     unsafe {
-        let region = CreateRectRgn(0, 0, width, height);
+        let strip = (DOCK_WIDTH * scale).ceil() as i32;
+        let inset = ((BALL - DOCK_LENGTH) * scale / 2.0).floor() as i32;
+        let diameter = (54.0 * scale).round() as i32;
+        // Keep the native hit region outside the SVG's antialiased contour.
+        let region = match (settled, edge) {
+            (false, _) => CreateRectRgn(0, 0, width, height),
+            (true, None) => CreateRoundRectRgn(0, 0, width, height, diameter, diameter),
+            (true, Some(Edge::Left)) => CreateRectRgn(0, inset, strip, height - inset),
+            (true, Some(Edge::Right)) => CreateRectRgn(width - strip, inset, width, height - inset),
+            (true, Some(Edge::Top)) => CreateRectRgn(inset, 0, width - inset, strip),
+            (true, Some(Edge::Bottom)) => {
+                CreateRectRgn(inset, height - strip, width - inset, height)
+            }
+        };
         if region.is_null() {
             return Err(std::io::Error::last_os_error().into());
-        }
-        if masked {
-            let [dx, dy] = edge
-                .map_or([0.0, 0.0], Edge::shift)
-                .map(|p| (p * scale).round() as i32);
-            let circle = CreateEllipticRgn(dx, dy, dx + width, dy + height);
-            if circle.is_null() {
-                DeleteObject(region);
-                return Err(std::io::Error::last_os_error().into());
-            }
-            CombineRgn(region, region, circle, RGN_AND);
-            DeleteObject(circle);
         }
         if SetWindowRgn(hwnd, region, 1) == 0 {
             let error = std::io::Error::last_os_error();
@@ -633,37 +678,46 @@ fn apply_ball_mask(
 fn set_dock(app: &AppHandle, ball: &WebviewWindow, edge: Option<Edge>) -> store::Result<()> {
     let state = app.state::<App>();
     let mut dock = state.dock.lock().map_err(message)?;
-    if dock.edge == edge {
+    let previous = dock.edge;
+    if previous == edge {
         return Ok(());
     }
+    let Some(side) = edge.or(previous) else {
+        return Ok(());
+    };
     apply_ball_mask(ball, ball.scale_factor()?, edge, false)?;
     dock.edge = edge;
-    dock.masked = false;
-    dock.generation += 1;
-    let generation = dock.generation;
+    dock.settled = false;
+    dock.generation = dock.generation.wrapping_add(1);
+    let motion = DockMotion {
+        side,
+        hidden: edge.is_some(),
+        generation: dock.generation,
+    };
     drop(dock);
-    let delivery = app.emit_to("ball", "ball-dock", edge.map_or([0.0, 0.0], Edge::shift));
-    let app = app.clone();
-    let ball = ball.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(210));
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let state = handle.state::<App>();
-            let Ok(mut dock) = state.dock.lock() else {
-                return;
-            };
-            if dock.generation != generation {
-                return;
-            }
-            dock.masked = true;
-            drop(dock);
-            if let Ok(scale) = ball.scale_factor() {
-                let _ = mask_ball(&ball, scale);
-            }
-        });
-    });
-    delivery?;
+    app.emit_to("ball", "ball-dock", motion)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn ball_dock_finished(
+    window: WebviewWindow,
+    state: State<'_, App>,
+    generation: u32,
+) -> Result<(), String> {
+    if window.label() == "ball" {
+        let mut dock = state.dock.lock().map_err(message)?;
+        if dock.generation == generation && !dock.settled {
+            apply_ball_mask(
+                &window,
+                window.scale_factor().map_err(message)?,
+                dock.edge,
+                true,
+            )
+            .map_err(message)?;
+            dock.settled = true;
+        }
+    }
     Ok(())
 }
 
@@ -695,6 +749,28 @@ fn place(
     Ok(())
 }
 
+fn anchor_panel(
+    panel: &WebviewWindow,
+    anchor: PhysicalPosition<i32>,
+    ball_size: tauri::PhysicalSize<u32>,
+    bounds: [i32; 4],
+    scale: f64,
+) -> store::Result<()> {
+    let size = panel.outer_size()?;
+    let gap = (12.0 * scale) as i32;
+    let left = anchor.x - size.width as i32 - gap;
+    let right = anchor.x + ball_size.width as i32 + gap;
+    let x = if left >= bounds[0] {
+        left
+    } else if right + size.width as i32 <= bounds[2] {
+        right
+    } else {
+        (bounds[0] + bounds[2] - size.width as i32) / 2
+    };
+    let y = anchor.y + ball_size.height as i32 - size.height as i32;
+    place(panel, x, y, bounds, size)
+}
+
 fn toggle(app: &AppHandle, close_only: bool) -> store::Result<()> {
     let Some(ball) = app.get_webview_window("ball") else {
         return Ok(());
@@ -724,19 +800,7 @@ fn toggle(app: &AppHandle, close_only: bool) -> store::Result<()> {
             width * PANEL_SCALE,
             height * PANEL_SCALE,
         ))?;
-        let size = panel.outer_size()?;
-        let gap = (12.0 * scale) as i32;
-        let left = anchor.x - size.width as i32 - gap;
-        let right = anchor.x + ball_size.width as i32 + gap;
-        let x = if left >= bounds[0] {
-            left
-        } else if right + size.width as i32 <= bounds[2] {
-            right
-        } else {
-            (bounds[0] + bounds[2] - size.width as i32) / 2
-        };
-        let y = anchor.y + ball_size.height as i32 - size.height as i32;
-        place(&panel, x, y, bounds, size)?;
+        anchor_panel(&panel, anchor, ball_size, bounds, scale)?;
         mask(&panel, 28.0 * PANEL_SCALE)?;
         panel.show()?;
     }
@@ -843,25 +907,113 @@ fn settle_ball(app: &AppHandle, window: &WebviewWindow, persist: bool) -> store:
     };
     place(window, x, y, bounds, size)?;
     set_dock(app, window, edge)?;
+    let p = window.outer_position()?;
+    if edge.is_none() && app.state::<App>().panel.lock().map_err(message)?.motion.open {
+        if let Some(panel) = app.get_webview_window("panel") {
+            let position = panel.outer_position()?;
+            let panel_size = panel.outer_size()?;
+            if position.x < bounds[0]
+                || position.y < bounds[1]
+                || position.x + panel_size.width as i32 > bounds[2]
+                || position.y + panel_size.height as i32 > bounds[3]
+            {
+                anchor_panel(&panel, p, size, bounds, scale)?;
+            }
+        }
+    }
     if persist {
-        let p = window.outer_position()?;
         let mut db = store::open(&app.state::<App>().db)?;
         store::update_settings(&mut db, |prefs| prefs.position = Some([p.x, p.y]))?;
     }
     Ok(())
 }
 
+impl WindowDrag {
+    fn move_to_cursor(self, ball: &WebviewWindow, panel: &WebviewWindow) -> store::Result<()> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            BeginDeferWindowPos, DeferWindowPos, EndDeferWindowPos, SWP_NOACTIVATE, SWP_NOSIZE,
+            SWP_NOZORDER,
+        };
+        let cursor = ball.cursor_position()?;
+        let dx = cursor.x as i32 - self.grab.x;
+        let dy = cursor.y as i32 - self.grab.y;
+        let mut batch = unsafe { BeginDeferWindowPos(if self.panel.is_some() { 2 } else { 1 }) };
+        if batch.is_null() {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        // Batch both positions so the panel and orb receive the same delta.
+        for (window, position) in [(ball, Some(self.ball)), (panel, self.panel)] {
+            if let Some(p) = position {
+                batch = unsafe {
+                    DeferWindowPos(
+                        batch,
+                        window.hwnd()?.0,
+                        std::ptr::null_mut(),
+                        p.x + dx,
+                        p.y + dy,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                    )
+                };
+                if batch.is_null() {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+            }
+        }
+        if unsafe { EndDeferWindowPos(batch) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(())
+    }
+}
+
 #[tauri::command]
-fn save_anchor(window: WebviewWindow, app: AppHandle) -> Result<bool, String> {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-    if window.label() != "ball" {
-        return Ok(true);
+fn drag_windows(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, App>,
+    phase: DragPhase,
+    grab: Option<[i32; 2]>,
+) -> Result<(), String> {
+    let ball = app.get_webview_window("ball").ok_or("missing ball")?;
+    let panel = app.get_webview_window("panel").ok_or("missing panel")?;
+    let from_panel = window.label() == "panel";
+    let finished = matches!(phase, DragPhase::Finish | DragPhase::Cancel);
+    let drag = if matches!(phase, DragPhase::Start) {
+        let open = state.panel.lock().map_err(message)?.motion.open;
+        if (from_panel && !open) || state.dock.lock().map_err(message)?.edge.is_some() {
+            return Ok(());
+        }
+        let [x, y] = grab.ok_or("missing drag origin")?;
+        let client = window.inner_position().map_err(message)?;
+        let drag = WindowDrag {
+            from_panel,
+            grab: PhysicalPosition::new(client.x + x, client.y + y),
+            ball: ball.outer_position().map_err(message)?,
+            panel: open.then(|| panel.outer_position()).transpose().map_err(message)?,
+        };
+        *state.drag.lock().map_err(message)? = Some(drag);
+        drag
+    } else {
+        let mut active = state.drag.lock().map_err(message)?;
+        let Some(drag) = active.filter(|drag| drag.from_panel == from_panel) else {
+            return Ok(());
+        };
+        if finished {
+            *active = None;
+        }
+        drag
+    };
+    let movement = if matches!(phase, DragPhase::Cancel) {
+        Ok(())
+    } else {
+        drag.move_to_cursor(&ball, &panel)
+    };
+    if finished {
+        settle_ball(&app, &ball, true).map_err(message)?;
     }
-    if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0 {
-        return Ok(false);
-    }
-    settle_ball(&app, &window, true).map_err(message)?;
-    Ok(true)
+    movement.map_err(message)
 }
 
 fn workers(
@@ -1022,11 +1174,12 @@ fn main() {
             sync_settings,
             add_project_folder,
             ball_menu,
+            ball_dock_finished,
             toggle_panel,
             panel_motion_state,
             panel_motion_finished,
             startup,
-            save_anchor,
+            drag_windows,
             web_ready
         ])
         .setup(move |app| {
@@ -1054,9 +1207,10 @@ fn main() {
                 ready: Mutex::new(vec![]),
                 panel: Mutex::new(PanelState::default()),
                 dock: Mutex::new(DockState {
-                    masked: true,
+                    settled: true,
                     ..Default::default()
                 }),
+                drag: Mutex::new(None),
                 menu: menu.clone(),
             });
             let ball = WebviewWindowBuilder::new(app, "ball", WebviewUrl::App("index.html".into()))
@@ -1120,7 +1274,7 @@ fn main() {
                 }
             });
             let bounds = work_area(&ball).map_err(setup_error)?;
-            // Give the orb a circular hit area even if Windows widens its host window.
+            // Keep the hit area at the orb's dimensions if Windows widens its host window.
             let size = mask_ball(&ball, ball.scale_factor()?).map_err(setup_error)?;
             let [x, y] = prefs.position.unwrap_or([
                 bounds[2] - size.width as i32 - 26,

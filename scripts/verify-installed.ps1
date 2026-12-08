@@ -151,10 +151,10 @@ try {
     $after = Read-UsageDb
     $result.dataRetainedAfterUninstall = $before.count -eq $after.count -and $after.integrity -eq 'ok'
     $result.reinstallExit = Run-Installer $targetSecond $false
-    $result.autostartOffByDefault = !(Read-Startup)
+    $result.autostartOnByDefault = (Read-Startup).Trim('"') -eq (Join-Path $targetSecond 'usage-ball.exe')
     $again = Read-UsageDb
     $result.dataRetainedAfterReinstall = $after.count -eq $again.count -and $again.integrity -eq 'ok'
-    if (!$result.dataRetainedAfterUninstall -or !$result.dataRetainedAfterReinstall -or !$result.autostartOffByDefault) {
+    if (!$result.dataRetainedAfterUninstall -or !$result.dataRetainedAfterReinstall -or !$result.autostartOnByDefault) {
         throw 'Retention or startup verification failed.'
     }
     $result.cleanupExit = Run-Uninstaller $targetSecond

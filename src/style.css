@@ -6,7 +6,7 @@
   --chip:rgba(113,129,198,.24); --panel-top:#172441; --panel-middle:rgba(19,30,56,.95); --panel-bottom:rgba(13,22,48,.66);
   --glass:rgba(24,37,65,.74);
   --nav:#111c39; --track:#626c86; --heat0:#414966; --heat1:#084a9f; --heat2:#065dca; --heat3:#037ae9; --heat4:#10b8ff;
-  --orb-center:#182b4d; --orb-edge:#536f9c; --ring:#70ffdc; --shadow:rgba(3,11,35,.65);
+  --orb-center:#182b4d; --orb-middle:#253e67; --orb-edge:#617cb2; --ring:#70ffdc; --shadow:rgba(3,11,35,.65);
 }
 :root[data-theme=light] {
   color-scheme:light;
@@ -15,7 +15,7 @@
   --chip:rgba(240,248,255,.42); --panel-top:#d1e3fa; --panel-middle:rgba(193,216,249,.95); --panel-bottom:rgba(171,201,241,.65);
   --glass:rgba(231,243,255,.35);
   --nav:#d8e9fd; --track:#8da8cb; --heat0:#889fc6; --heat1:#4c91dc; --heat2:#247dd9; --heat3:#086de1; --heat4:#0051ce;
-  --orb-center:#d9edf8; --orb-edge:#9cbfe0; --ring:#08b689; --shadow:rgba(42,77,143,.43);
+  --orb-center:#e2f4ff; --orb-middle:#c6e4f5; --orb-edge:#85ace0; --ring:#077c63; --shadow:rgba(42,77,143,.43);
 }
 * {box-sizing:border-box}
 html,body,#app {margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
@@ -29,19 +29,18 @@ h1,h2,h3,p {margin:0}
 h1,h2,h3 {font-weight:650;letter-spacing:.015em}
 h2 {font-size:22px}
 .sr-only {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.orb {position:relative;display:grid;place-items:center;width:66px;height:66px;border-radius:50%;padding:0;isolation:isolate;
-  border:1px solid var(--edge); color:var(--text);touch-action:none;user-select:none;
-  transform:translate(var(--dock-x,0px),var(--dock-y,0px));transition:transform 180ms cubic-bezier(.2,.7,.26,1);
-  background:radial-gradient(ellipse at 27% 13%,rgba(243,252,255,.45),transparent 46%),
-    radial-gradient(ellipse at 55% 99%,rgba(107,214,251,.28),transparent 53%),
-    radial-gradient(ellipse at 50% 43%,var(--orb-center) 32%,var(--orb-edge) 83%);
-  box-shadow:inset 0 4px 9px rgba(230,245,255,.52),inset 0 -7px 15px var(--shadow),inset 0 0 18px rgba(138,169,251,.32);}
-.orb::before {content:"";position:absolute;inset:4.8%;border-radius:50%;box-shadow:inset 0 0 10px rgba(200,240,255,.46);pointer-events:none}
-.orb:hover::before {box-shadow:inset 0 0 12px var(--ring)}
-.orb-ring {position:absolute;inset:8%;border-radius:50%;background:conic-gradient(var(--ring) 0deg var(--arc),rgba(160,200,231,.28) var(--arc) 360deg);
-  mask:radial-gradient(closest-side,transparent 91%,#000 93% 99%,transparent 100%);filter:drop-shadow(0 0 5px var(--ring));}
-.orb strong {z-index:1;font-size:18px;font-weight:750;letter-spacing:-.035em;text-shadow:0 2px 6px var(--shadow);pointer-events:none}
-@media(prefers-reduced-motion:reduce) {.orb {transition:none}}
+.orb {position:relative;display:block;width:66px;height:66px;border:0;padding:0;isolation:isolate;
+  color:var(--text);touch-action:none;user-select:none;}
+.orb-glass,.orb-label-clip,.orb-readout {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.orb-center {stop-color:var(--orb-center)}
+.orb-middle {stop-color:var(--orb-middle)}
+.orb-edge {stop-color:var(--orb-edge)}
+.orb-readout {display:grid;place-items:center}
+.orb-ring {position:absolute;inset:9%;border-radius:50%;background:conic-gradient(var(--ring) 0deg var(--arc),rgba(140,177,214,.42) var(--arc) 360deg);
+  mask:radial-gradient(closest-side,transparent 88%,#000 91% 98%,transparent 100%);}
+.orb strong {position:relative;font-size:18px;font-weight:750;letter-spacing:-.035em;text-shadow:0 1px 4px var(--shadow)}
+.orb:focus-visible .orb-ring,.orb:hover .orb-ring {filter:brightness(1.15)}
+[data-theme=light] .orb strong {text-shadow:0 1px 4px rgba(255,255,255,.65)}
 .panel {position:relative;width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;padding:12px 19px 10px;
   border-radius:28px;border:1px solid var(--edge);
   background:radial-gradient(ellipse at 93% 18%,rgba(95,82,223,.30),transparent 37%),
@@ -184,6 +183,8 @@ td.num,th.num {text-align:right;white-space:nowrap}
 .setup input {accent-color:#14ad88;vertical-align:middle}
 .sync-schedule {justify-content:start;margin:0;padding:8px 0 12px;border-top:0;border-bottom:1px solid var(--rule)}
 .sync-schedule .switch {margin-left:auto;white-space:nowrap}
+.startup-setting {justify-content:flex-start;margin:0;border:0;padding:10px 0 0;cursor:pointer}
+.startup-setting input {margin:0;cursor:inherit}
 @media(max-width:730px) {
   .panel {padding:9px 12px 8px}
   .glass {padding:8px 12px}

@@ -10,7 +10,7 @@ Usage Ball 是 Windows 上的 Tauri 悬浮球。它汇总本机 Codex 和反重�
 
 1. 前往 [GitHub Releases](https://github.com/arklee9007/usage-ball/releases)，下载 [Windows x64 安装包 · Batch 2](https://github.com/arklee9007/usage-ball/releases/download/v1.0.1-batch2/Usage-Ball-1.0.1-x64-batch2-setup.exe)。
 2. 运行安装包，完成安装后从桌面的 **Usage Ball** 快捷方式启动。安装程序需要管理员权限，并会在系统缺少 WebView2 时安装运行时。
-3. 已有版本可先从小球右键菜单退出，再运行安装包覆盖升级。用量数据库位于 `%LOCALAPPDATA%\Usage Ball Data\usage-v1.sqlite3`。自动化部署可使用参数 `/S /UPDATE`，首次安装需要开机自启时可另加 `/AUTOSTART`。
+3. 已有版本可先从小球右键菜单退出，再运行安装包覆盖升级。用量数据库位于 `%LOCALAPPDATA%\Usage Ball Data\usage-v1.sqlite3`。静默覆盖升级可使用 `/S /UPDATE`。首次安装默认开启「开机启动」，覆盖升级保留原来的选择。
 
 ## 日常使用
 
