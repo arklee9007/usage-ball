@@ -1025,14 +1025,15 @@ fn workers(
     let db_local = db.clone();
     let local_app = app.clone();
     let (initial, imported) = mpsc::sync_channel(1);
+    let (scan_local, local_changes) = mpsc::sync_channel(1);
+    let watch_changes = scan_local.clone();
     std::thread::spawn(move || {
-        let (tx, rx) = mpsc::sync_channel(1);
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             if event
                 .as_ref()
                 .is_ok_and(|e| e.kind.is_create() || e.kind.is_modify() || e.kind.is_remove())
             {
-                let _ = tx.try_send(());
+                let _ = watch_changes.try_send(());
             }
         });
         let mut _watcher = watcher.ok();
@@ -1052,9 +1053,9 @@ fn workers(
             if let Some(s) = first.take() {
                 let _ = s.try_send(());
             }
-            let _ = rx.recv_timeout(Duration::from_secs(25));
+            let _ = local_changes.recv_timeout(Duration::from_secs(25));
             std::thread::sleep(Duration::from_millis(1400));
-            while rx.try_recv().is_ok() {}
+            while local_changes.try_recv().is_ok() {}
         }
     });
     std::thread::spawn(move || {
@@ -1076,6 +1077,7 @@ fn workers(
             while requests.try_recv().is_ok() {}
             last = Instant::now();
             busy.store(true, Ordering::Relaxed);
+            let _ = scan_local.try_send(());
             let _ = app.emit("usage-changed", ());
             std::thread::scope(|scope| {
                 for read in [remote::codex, remote::agy] {

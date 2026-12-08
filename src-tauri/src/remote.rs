@@ -336,24 +336,32 @@ pub fn codex() -> Remote {
 
 #[derive(serde::Deserialize)]
 struct AgyIdentity {
-    #[serde(default)]
-    id_token_email: String,
-    token: AgyToken,
+    id_token_email: Option<String>,
+    token: Option<AgyToken>,
 }
 
 #[derive(serde::Deserialize)]
 struct AgyToken {
-    access_token: String,
+    access_token: Option<String>,
+}
+
+impl AgyIdentity {
+    fn access_token(&self) -> Option<&str> {
+        self.token
+            .as_ref()?
+            .access_token
+            .as_deref()
+            .filter(|token| !token.trim().is_empty())
+    }
 }
 
 pub fn agy_identity_file() -> PathBuf {
     gemini().join("antigravity-cli/antigravity-oauth-token")
 }
 
-fn agy_login() -> Option<AgyIdentity> {
-    let path = agy_identity_file();
+fn agy_login(path: &Path) -> Option<AgyIdentity> {
     for attempt in 0..4 {
-        if let Ok(file) = fs::File::open(&path) {
+        if let Ok(file) = fs::File::open(path) {
             if let Ok(login) = serde_json::from_reader(BufReader::new(file)) {
                 return Some(login);
             }
@@ -367,19 +375,37 @@ fn agy_login() -> Option<AgyIdentity> {
     None
 }
 
-fn email_hint(login: &AgyIdentity) -> Option<&str> {
-    let value = login.id_token_email.trim();
-    value.contains('@').then_some(value)
+struct AgyEmail {
+    address: String,
+    verified: bool,
 }
 
-pub fn agy_email() -> Option<String> {
-    email_hint(&agy_login()?).map(str::to_owned)
+fn resolve_agy_email(
+    login: &AgyIdentity,
+    verify: impl FnOnce(&AgyIdentity) -> Option<String>,
+) -> Option<AgyEmail> {
+    if let Some(address) = verify(login) {
+        return Some(AgyEmail {
+            address,
+            verified: true,
+        });
+    }
+    let hint = login.id_token_email.as_deref()?.trim();
+    hint.contains('@').then(|| AgyEmail {
+        address: hint.to_owned(),
+        verified: false,
+    })
+}
+
+pub fn agy_email(path: &Path) -> Option<String> {
+    resolve_agy_email(&agy_login(path)?, verified_agy_email).map(|email| email.address)
 }
 
 fn verified_agy_email(login: &AgyIdentity) -> Option<String> {
+    let access_token = login.access_token()?;
     let user: Value = http()?
         .get("https://www.googleapis.com/oauth2/v3/userinfo")
-        .bearer_auth(&login.token.access_token)
+        .bearer_auth(access_token)
         .send()
         .ok()?
         .error_for_status()
@@ -440,7 +466,8 @@ pub fn agy() -> Remote {
 fn agy_once() -> Remote {
     let mut r = Remote::new("agy");
     r.usage_status = "quota-only".into();
-    let before = agy_login();
+    let path = agy_identity_file();
+    let before = agy_login(&path);
     let Some(bin) = exe("agy") else {
         r.state = "missing".into();
         return r;
@@ -461,11 +488,14 @@ fn agy_once() -> Remote {
             return r;
         }
     }
-    let same_login = |after: Option<AgyIdentity>| {
-        before.as_ref().map(|l| l.token.access_token.as_str())
-            == after.as_ref().map(|l| l.token.access_token.as_str())
+    let same_login = || {
+        let after = agy_login(&path);
+        before.as_ref().and_then(AgyIdentity::access_token)
+            == after.as_ref().and_then(AgyIdentity::access_token)
+            && before.as_ref().and_then(|l| l.id_token_email.as_deref())
+                == after.as_ref().and_then(|l| l.id_token_email.as_deref())
     };
-    if !same_login(agy_login()) {
+    if !same_login() {
         r.state = "changed".into();
         return r;
     }
@@ -474,18 +504,17 @@ fn agy_once() -> Remote {
         .as_ref()
         .and_then(|v| v.pointer("/command/data/groups"))
         .and_then(Value::as_array);
-    r.identity = before
+    let email = before
         .as_ref()
-        .and_then(verified_agy_email)
-        .as_deref()
-        .map(agy_identity);
-    if !same_login(agy_login()) {
-        r.identity = None;
+        .and_then(|login| resolve_agy_email(login, verified_agy_email));
+    if !same_login() {
         r.state = "changed".into();
         return r;
     }
+    r.identity = email.as_ref().map(|email| agy_identity(&email.address));
     if let Some(groups) = groups {
-        if r.identity.is_none() {
+        // A stale email hint can identify the card, but new quotas require a verified account.
+        if !email.is_some_and(|email| email.verified) {
             r.state = "identity-unknown".into();
             return r;
         }
@@ -522,7 +551,7 @@ fn agy_once() -> Remote {
         r.quota_fetched = true;
         r.state = "online".into();
     } else if before.is_none() {
-        r.state = if agy_identity_file().exists() {
+        r.state = if path.exists() {
             "identity-unknown"
         } else {
             "signed-out"
@@ -531,4 +560,25 @@ fn agy_once() -> Remote {
     }
     r.checked_at = Utc::now().timestamp();
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verified_agy_email_takes_priority_over_the_saved_hint() {
+        let login: AgyIdentity =
+            serde_json::from_value(json!({"id_token_email": "previous@example.test"})).unwrap();
+        let verified = resolve_agy_email(&login, |_| Some("current@example.test".into())).unwrap();
+        assert_eq!(verified.address, "current@example.test");
+        assert!(verified.verified);
+
+        let fallback = resolve_agy_email(&login, verified_agy_email).unwrap();
+        assert_eq!(fallback.address, "previous@example.test");
+        assert!(!fallback.verified);
+
+        let unknown: AgyIdentity = serde_json::from_value(json!({"id_token_email": ""})).unwrap();
+        assert!(resolve_agy_email(&unknown, verified_agy_email).is_none());
+    }
 }

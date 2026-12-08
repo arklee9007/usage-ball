@@ -18,6 +18,9 @@ walkdir = "2"
 notify = "8"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }
 
+[dev-dependencies]
+tempfile = "3"
+
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse"] }

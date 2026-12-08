@@ -118,7 +118,8 @@ function historyPreview() {
 }
 function membershipCard() {
   const identity = view.identity
-  const account = identity?.label?.trim() || (prefs.agent === 'claude' || view.state === 'signed-out' ? '未登录' : '—')
+  const signedOutLabel = prefs.agent === 'claude' || (prefs.agent === 'codex' && view.state === 'signed-out')
+  const account = identity?.label?.trim() || (signedOutLabel ? '未登录' : '—')
   const plan = identity?.plan?.trim() || '—'
   const quota = identity ? preferredBucket() : null
   const weekly = quota?.weekly?.disabled ? null : quota?.weekly?.resetsAt

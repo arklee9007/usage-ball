@@ -339,12 +339,11 @@ struct ObservedLogin {
     since: i64,
 }
 
-fn observe_agy(db: &Connection, now: i64) -> Result<Option<ObservedLogin>> {
-    let path = remote::agy_identity_file();
-    let current = signature(&path)
+fn observe_agy(db: &Connection, path: &Path, now: i64) -> Result<Option<ObservedLogin>> {
+    let current = signature(path)
         .ok()
-        .zip(remote::agy_email())
-        .filter(|(sig, _)| signature(&path).is_ok_and(|s| &s == sig));
+        .and_then(|sig| remote::agy_email(path).map(|email| (sig, email)))
+        .filter(|(sig, _)| signature(path).is_ok_and(|s| &s == sig));
     let login = current.map(|(signature, email)| {
         let scope = remote::agy_scope(&email);
         let old = store::get::<ObservedLogin>(db, "agy-observed-login");
@@ -520,7 +519,7 @@ pub fn scan(conn: &mut Connection) -> Result<u32> {
     let gemini = remote::gemini();
     let cli = gemini.join("antigravity-cli");
     let agy = gemini.join("antigravity");
-    let login = observe_agy(conn, now)?;
+    let login_path = remote::agy_identity_file();
     let mut projects = agy_projects(&agy);
     for (conversation, dirs) in agy_projects(&cli) {
         projects.entry(conversation).or_default().extend(dirs);
@@ -538,6 +537,7 @@ pub fn scan(conn: &mut Connection) -> Result<u32> {
             }
         }
     }
+    let login = observe_agy(conn, &login_path, now)?;
     for root in [&cli, &agy] {
         let mut paths = json_files(&root.join("account_ledgers"), |n| {
             n.ends_with(".json") && !n.contains(".bak")
@@ -564,9 +564,9 @@ pub fn scan(conn: &mut Connection) -> Result<u32> {
             continue;
         }
         let tx = conn.transaction()?;
-        let stable = login.as_ref().filter(|row| {
-            signature(&remote::agy_identity_file()).is_ok_and(|s| s == row.signature)
-        });
+        let stable = login
+            .as_ref()
+            .filter(|row| signature(&login_path).is_ok_and(|s| s == row.signature));
         match agy_transcript(&tx, &path, &projects, stable) {
             Ok(()) => tx.commit()?,
             Err(_) => errors += 1,
@@ -589,4 +589,31 @@ pub fn watched_paths() -> Vec<PathBuf> {
         remote::gemini().join("antigravity"),
         remote::gemini().join("antigravity-cli"),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_agy_sync_observes_a_replaced_login() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("login.json");
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
+
+        fs::write(&path, r#"{"id_token_email":"first@example.test"}"#)?;
+        let first = observe_agy(&db, &path, 100)?.unwrap();
+        assert_eq!(first.scope, remote::agy_scope("first@example.test"));
+        assert_eq!(observe_agy(&db, &path, 110)?.unwrap().since, 100);
+
+        fs::write(&path, r#"{"id_token_email":"second@example.test"}"#)?;
+        let switched = observe_agy(&db, &path, 120)?.unwrap();
+        assert_ne!(switched.signature, first.signature);
+        assert_eq!(switched.scope, remote::agy_scope("second@example.test"));
+        assert_eq!(switched.since, 120);
+        let saved: ObservedLogin = store::get(&db, "agy-observed-login").unwrap();
+        assert_eq!(saved.scope, switched.scope);
+        Ok(())
+    }
 }

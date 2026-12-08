@@ -31,7 +31,8 @@ void (async () => {
         const time = instant?.toLocaleString('zh-CN', {
           month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
         }).replaceAll('/', '-');
-        const account = identity?.label?.trim() || (agent === 'claude' || state === 'signed-out' ? '未登录' : '—');
+        const signedOutLabel = agent === 'claude' || (agent === 'codex' && state === 'signed-out');
+        const account = identity?.label?.trim() || (signedOutLabel ? '未登录' : '—');
         const plan = identity?.plan?.trim() || '—';
         const resetCount = identity?.resetCount;
         const resetLine = agent === 'codex' && Number.isSafeInteger(resetCount)
