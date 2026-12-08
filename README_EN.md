@@ -2,39 +2,80 @@
 
 [中文 README](README.md)
 
-Usage Ball is a Tauri desktop widget for Windows. It shows quota, local token activity, and project folders for Codex and Antigravity CLI. Claude Code is shown as signed out and reserved for a future integration.
+Usage Ball is a floating Windows desktop widget for checking remaining quota, token usage, and project activity in Codex and Antigravity CLI.
 
-![Usage Ball dashboard with sample data](docs/用量面板.png)
+## Features
 
-## Download and install
+- **Desktop orb.** See your remaining quota at a glance. Click to open the dashboard, drag either window to move both together, or drag the orb to the edge of the work area to tuck it away with a water-drop animation. Click the exposed strip to bring it back.
+- **Quotas and accounts.** See usage windows, reset times, plan details, and the number of Codex quota reset cards when reported by the service. Switch the view between your current and historical accounts. The Claude Code tab is reserved for future integration.
+- **Usage history and project snapshots.** Browse local token records, an activity heatmap, estimated API-equivalent costs, and project activity by local folder.
+- **Sync and desktop settings.** Sync manually, on a schedule, or on app launch. Configure launch at Windows sign-in, dashboard pinning, and light or dark mode.
 
-1. Open [GitHub Releases](https://github.com/arklee9007/usage-ball/releases) and download the [Batch 2 Windows x64 installer](https://github.com/arklee9007/usage-ball/releases/download/v1.0.1-batch2/Usage-Ball-1.0.1-x64-batch2-setup.exe).
-2. Run the installer and open **Usage Ball** from the desktop shortcut. Installation requires administrator privileges and installs WebView2 if needed.
-3. To upgrade, quit Usage Ball from the orb menu and run the installer. The usage database lives at `%LOCALAPPDATA%\Usage Ball Data\usage-v1.sqlite3`. Use `/S /UPDATE` for a silent upgrade. New installations start at Windows sign-in by default. Upgrades preserve the existing setting.
+## Screenshots
 
-## Usage
+Usage dashboard (sample data)
 
-- Click the orb to open or close the panel. Drag it to a work-area edge to tuck it away and click the exposed strip to restore it.
-- Use **立即同步** to sync immediately. **同步设置** offers 1-, 3-, 6-, 12-, and 24-hour intervals and an option to sync at app startup.
-- The account picker shows locally recorded Codex and Antigravity accounts. Historical accounts show cached quotas with a sync timestamp. Change the active login in its client and sync again.
-- **项目快照** lists project workspaces from sessions and lets you add an existing directory by path. The pin controls whether the panel stays on top.
+![Dashboard showing Codex membership, quotas, and token activity](docs/screenshots/dashboard.png)
 
-See the [user guide (Chinese)](docs/使用说明.md).
+Desktop orb (sample data)
+
+![Floating orb displaying the remaining quota percentage](docs/screenshots/orb.png)
+
+Sync settings (sample data)
+
+![Sync interval, sync on launch, and sync status](docs/screenshots/sync-settings.png)
+
+Frames from the water-drop docking and restore animation
+
+![The orb tucks into the screen edge like a water drop and pops out when clicked](docs/screenshots/water-drop-docking.png)
+
+Orb close-up
+
+![The orb at its original size, with magnified edges on dark and light backgrounds](docs/screenshots/orb-close-up.png)
+
+## Download
+
+| Platform | Installer | Download |
+| --- | --- | --- |
+| Windows 10 / 11 (x64) | `Usage-Ball-1.0.1-x64-setup.exe` (NSIS) | [v1.0.1 Release](https://github.com/arklee9007/usage-ball/releases/tag/v1.0.1) · [All releases](https://github.com/arklee9007/usage-ball/releases) |
+
+## Install
+
+1. Download the `.exe` from the release's **Assets**, double-click it, and accept the Windows administrator prompt.
+2. Keep the default installation path or browse to another folder. Setup installs WebView2 if needed. On first install, the wizard asks whether to launch Usage Ball at Windows sign-in.
+3. Usage Ball is ready when setup finishes. Launch it from the installer or double-click the **Usage Ball** desktop shortcut.
+
+The installer is unsigned, so Windows SmartScreen may warn about an unknown publisher or block it. Confirm the file came from this repository's release before following the Windows prompt. [Microsoft SmartScreen documentation](https://learn.microsoft.com/en-us/windows/security/operating-system-security/virus-and-threat-protection/microsoft-defender-smartscreen/)
+
+## Get started in three steps
+
+1. Open **Usage Ball** and click the orb to expand the dashboard.
+2. Select **Codex** or **反重力** (Antigravity), sign in to the corresponding local CLI, and click **立即同步** (Sync now).
+3. Browse **额度** (Quotas), **消耗历史** (Usage history), and **项目快照** (Project snapshots). Use **同步设置** (Sync settings) to change automatic sync or launch at Windows sign-in.
+
+Session imports and the usage database stay on your machine. Online sync uses existing CLI sign-ins to read official quota information. If an older Codex app-server omits the reset card count, the app can make a read-only request to the official ChatGPT service using the existing sign-in for the same workspace. [Full user guide (Chinese)](docs/usage.md)
 
 ## Build from source
 
-Use Windows x64, Node.js 20.19+ or 22.12+, Rust stable MSVC, Visual Studio C++ Build Tools, and WebView2.
+Use Windows x64, Git, Node.js with npm (Node 20.19+ or 22.12+), the Rust stable MSVC toolchain, Visual Studio C++ Build Tools with the Windows SDK, and Microsoft Edge WebView2. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#windows)
 
 ```powershell
-npm ci
-npm run tauri -- dev
+git clone https://github.com/arklee9007/usage-ball.git
+cd usage-ball
+npm install
 npm run tauri -- build
 ```
 
-Find the NSIS installer in `src-tauri/target/release/bundle/nsis/`. Run `cargo test --manifest-path src-tauri/Cargo.toml` to test the backend.
+Find the Windows x64 NSIS installer in `src-tauri/target/release/bundle/nsis/`. Run `npm run tauri -- dev` for development.
 
-## Data and authentication
+## Versioning
 
-Session imports and the usage database stay on your machine. Online sync reads official quota services and uses existing CLI sign-ins for account verification when available. If an older Codex app-server omits the reset count, Usage Ball can read it from the official ChatGPT service using the existing login for the same workspace.
+The current version is **1.0.1**. Stable releases use `MAJOR.MINOR.PATCH` for incompatible changes, backward-compatible features, and fixes, respectively. See the [versioning policy](VERSIONING.md) for upgrades and rollbacks and the [changelog](CHANGELOG.md) for release history.
 
-[MIT License](LICENSE) © 2026 arklee9007
+## Contributing
+
+Bug reports, feature requests, and pull requests are welcome. [Contributing guide](CONTRIBUTING.md)
+
+## License
+
+Usage Ball is distributed under the MIT License. © 2026 arklee9007. [Full license](LICENSE)

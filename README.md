@@ -2,39 +2,80 @@
 
 [English README](README_EN.md)
 
-Usage Ball 是 Windows 上的 Tauri 悬浮球。它汇总本机 Codex 和反重力（Antigravity CLI）的额度、Token 消耗和项目路径。Claude Code 当前为未登录占位。
+Usage Ball 是一款 Windows 桌面悬浮球，可随时查看 Codex 和反重力（Antigravity CLI）的剩余额度、Token 消耗和项目活动。
 
-![Usage Ball 用量面板，使用演示数据](docs/用量面板.png)
+## 功能
 
-## 下载与安装
+- **桌面悬浮球**显示剩余额度，单击打开面板。拖动时小球和面板一起移动，拖至工作区边缘可像水滴一样收起，点窄边恢复。
+- **额度与账号**展示用量窗口、重置时间、会员信息和服务返回的 Codex 额度重置卡次数，可切换查看当前或历史账号。Claude Code 为预留页。
+- **消耗历史与项目快照**展示本机 Token 明细、活动热图和 API 等值成本估算，支持按本机目录查看项目活动。
+- **同步与桌面设置**支持手动同步、定时同步、启动时同步、Windows 登录后自动启动，以及面板置顶和浅色／深色主题。
 
-1. 前往 [GitHub Releases](https://github.com/arklee9007/usage-ball/releases)，下载 [Windows x64 安装包 · Batch 2](https://github.com/arklee9007/usage-ball/releases/download/v1.0.1-batch2/Usage-Ball-1.0.1-x64-batch2-setup.exe)。
-2. 运行安装包，完成安装后从桌面的 **Usage Ball** 快捷方式启动。安装程序需要管理员权限，并会在系统缺少 WebView2 时安装运行时。
-3. 已有版本可先从小球右键菜单退出，再运行安装包覆盖升级。用量数据库位于 `%LOCALAPPDATA%\Usage Ball Data\usage-v1.sqlite3`。静默覆盖升级可使用 `/S /UPDATE`。首次安装默认开启「开机启动」，覆盖升级保留原来的选择。
+## 截图
 
-## 日常使用
+用量面板（演示数据）
 
-- 单击小球展开或收起面板。拖到屏幕工作区边缘可缩成一条窄边，单击窄边恢复小球。
-- 在标题栏或小球右键菜单中点 **立即同步**。在 **同步设置** 中选择每 1、3、6、12 或 24 小时同步，并设置是否启动时同步。
-- Codex 和反重力的 **查看账号** 支持浏览本机账号记录。历史账号显示缓存额度及上次同步时间。要更新当前登录账号，请在对应客户端切换后再同步。
-- **项目快照** 从会话工作目录收录项目，也可填入现有文件夹的完整路径手动添加。图钉控制面板置顶。
+![用量面板显示 Codex 会员卡、额度和 Token 活动](docs/screenshots/dashboard.png)
 
-详情见[使用说明](docs/使用说明.md)。
+桌面悬浮球（演示数据）
 
-## 从源代码构建
+![悬浮球显示剩余额度百分比](docs/screenshots/orb.png)
 
-使用 Windows x64、Node.js 20.19+ 或 22.12+、Rust stable MSVC、Visual Studio C++ Build Tools 和 WebView2。
+同步设置（演示数据）
+
+![同步间隔、启动时同步与同步状态](docs/screenshots/sync-settings.png)
+
+水滴贴边与恢复动效抽帧
+
+![水滴形小球吸入屏幕侧边并在点击后弹出](docs/screenshots/water-drop-docking.png)
+
+小球特写
+
+![小球原始尺寸和深浅背景上的边缘放大](docs/screenshots/orb-close-up.png)
+
+## 下载
+
+| 平台 | 安装包 | 下载 |
+| --- | --- | --- |
+| Windows 10 / 11（x64） | `Usage-Ball-1.0.1-x64-setup.exe`（NSIS） | [v1.0.1 Release](https://github.com/arklee9007/usage-ball/releases/tag/v1.0.1) · [全部版本](https://github.com/arklee9007/usage-ball/releases) |
+
+## 安装
+
+1. 从 Release 的 **Assets** 下载 `.exe`，双击运行并接受 Windows 管理员权限提示。
+2. 安装向导中可保留默认安装路径或浏览选择其他文件夹。系统缺少 WebView2 时，安装程序会安装运行时。首次安装可在提示中选择是否随 Windows 登录启动。
+3. 安装完成后即可使用。可通过安装向导启动，也可双击桌面的 **Usage Ball** 快捷方式。
+
+安装包未做代码签名，Windows SmartScreen 可能显示未知发布者或拦截提示。请先确认文件来自本仓库的 Release，再按 Windows 提示操作。[Microsoft SmartScreen 说明](https://learn.microsoft.com/en-us/windows/security/operating-system-security/virus-and-threat-protection/microsoft-defender-smartscreen/)
+
+## 三步上手
+
+1. 打开 **Usage Ball**，单击桌面小球展开面板。
+2. 选择 **Codex** 或 **反重力**，确认对应 CLI 已在本机登录，再点 **立即同步**。
+3. 查看 **额度**、**消耗历史**和**项目快照**。需要调整自动同步或开机启动时，打开 **同步设置**。
+
+会话导入和用量数据库都在本机。在线同步使用已有的 CLI 登录读取官方额度。旧版 Codex app-server 缺少重置卡次数时，应用可用同一工作区的现有登录向 ChatGPT 官方服务发起只读查询。[完整使用说明](docs/usage.md)
+
+## 从源码构建
+
+准备 Windows x64、Git、Node.js 与 npm（Node 20.19+ 或 22.12+）、Rust stable MSVC 工具链、Visual Studio C++ Build Tools（含 Windows SDK）与 Microsoft Edge WebView2。[Tauri 环境要求](https://v2.tauri.app/start/prerequisites/#windows)
 
 ```powershell
-npm ci
-npm run tauri -- dev
+git clone https://github.com/arklee9007/usage-ball.git
+cd usage-ball
+npm install
 npm run tauri -- build
 ```
 
-NSIS 安装包生成于 `src-tauri/target/release/bundle/nsis/`。测试可运行 `cargo test --manifest-path src-tauri/Cargo.toml`。
+Windows x64 NSIS 安装包生成于 `src-tauri/target/release/bundle/nsis/`。开发时运行 `npm run tauri -- dev`。
 
-## 数据与授权
+## 版本
 
-会话导入和用量数据库都在本机。联网同步读取官方服务返回的额度，并在可用时用现有 CLI 登录验证账号。对于旧版 Codex RPC 缺少重置卡次数的情况，程序可用同一工作区的现有会话向 ChatGPT 官方服务发起只读请求。
+当前版本为 **1.0.1**。正式版本使用 `主版本.次版本.修订号`，依次对应不兼容变更、向后兼容的新功能和修复。升级与回退方式见[版本管理](VERSIONING.md)，各版变更见[更新日志](CHANGELOG.md)。
 
-[MIT License](LICENSE) © 2026 arklee9007
+## 贡献
+
+欢迎报告问题、提出功能建议和提交 Pull Request。[贡献指南](CONTRIBUTING.md)
+
+## 许可证
+
+Usage Ball 采用 MIT 许可证。© 2026 arklee9007。[许可证全文](LICENSE)
