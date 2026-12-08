@@ -1,0 +1,15 @@
+.work/
+node_modules/
+dist/
+target/
+release/
+*.exe
+*.log
+.env
+.env.*
+*.pem
+*.key
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+/src-tauri/gen/

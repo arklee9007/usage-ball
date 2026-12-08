@@ -1,0 +1,592 @@
+use crate::{
+    remote,
+    store::{self, Event, Result},
+};
+use chrono::{DateTime, Utc};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::{BufRead, BufReader, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+use walkdir::WalkDir;
+
+fn get_str<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or("")
+}
+fn timestamp(v: &Value) -> Option<i64> {
+    v.as_i64()
+        .map(|n| if n > 100_000_000_000 { n / 1000 } else { n })
+        .or_else(|| {
+            let text = v.as_str()?;
+            DateTime::parse_from_rfc3339(text)
+                .ok()
+                .map(|d| d.timestamp())
+        })
+}
+
+fn tokens(v: &Value, key: &str) -> i64 {
+    v[key].as_i64().unwrap_or(0).max(0)
+}
+
+pub fn workspace(text: &str) -> String {
+    let unc = text
+        .strip_prefix(r"\\?\UNC\")
+        .map(|path| format!(r"\\{path}"));
+    let text = unc.as_deref().unwrap_or(text);
+    let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+    if text.starts_with("file:") {
+        if let Ok(url) = tauri::Url::parse(text) {
+            if let Ok(p) = url.to_file_path() {
+                return workspace(&p.to_string_lossy());
+            }
+        }
+        return String::new();
+    }
+    let clean = text.replace('/', "\\");
+    if !Path::new(&clean).is_absolute() {
+        return String::new();
+    }
+    Path::new(&clean)
+        .components()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn signature(path: &Path) -> std::io::Result<String> {
+    let m = fs::metadata(path)?;
+    let ns = m
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    Ok(format!("{}:{ns}", m.len()))
+}
+
+fn checkpoint<T: serde::de::DeserializeOwned>(
+    db: &Connection,
+    path: &str,
+) -> Result<Option<(String, T)>> {
+    let old: Option<(String, String)> = db
+        .query_row(
+            "SELECT signature,cursor FROM files WHERE path=?1",
+            [path],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(old.and_then(|(sig, cursor)| serde_json::from_str(&cursor).ok().map(|value| (sig, value))))
+}
+
+fn save_checkpoint(db: &Connection, path: &str, sig: &str, cursor: &impl Serialize) -> Result<()> {
+    db.execute(
+        "INSERT INTO files VALUES(?1,?2,?3) ON CONFLICT(path) DO UPDATE
+        SET signature=excluded.signature,cursor=excluded.cursor",
+        params![path, sig, serde_json::to_string(cursor)?],
+    )?;
+    Ok(())
+}
+
+#[derive(Default, Clone, Copy, Serialize, Deserialize)]
+struct Usage {
+    input: i64,
+    cached: i64,
+    write: i64,
+    output: i64,
+    total: i64,
+}
+
+impl Usage {
+    fn read(v: &Value) -> Self {
+        Self {
+            input: tokens(v, "input_tokens"),
+            cached: tokens(v, "cached_input_tokens"),
+            write: tokens(v, "cache_write_input_tokens"),
+            output: tokens(v, "output_tokens"),
+            total: tokens(v, "total_tokens"),
+        }
+    }
+    fn difference(self, old: Self, last: Self) -> Self {
+        if self.total < old.total || self.input < old.input || self.output < old.output {
+            return Self {
+                total: if last.total > 0 {
+                    last.total
+                } else {
+                    self.total
+                },
+                ..last
+            };
+        }
+        Self {
+            input: self.input - old.input,
+            output: self.output - old.output,
+            total: self.total - old.total,
+            cached: self.cached.saturating_sub(old.cached).max(0),
+            write: self.write.saturating_sub(old.write).max(0),
+        }
+    }
+}
+
+fn codex_cost(model: &str, u: Usage) -> Option<f64> {
+    // USD per million tokens, standard API equivalents. Subscription charges are independent.
+    let (input, cache, output, write) = match model {
+        "gpt-6.2-astra" => (4.0, 0.20, 20.0, Some(5.0)),
+        "gpt-6.2-sol" | "gpt-6.1-sol" => (1.0, 0.05, 5.0, Some(1.25)),
+        "gpt-6-astra" => (5.0, 0.50, 25.0, Some(6.25)),
+        "gpt-6-sol" => (1.0, 0.10, 5.0, Some(1.25)),
+        "gpt-6.1-terra" => (0.50, 0.025, 3.0, Some(0.625)),
+        "gpt-6-luna" => (0.05, 0.005, 0.25, Some(0.0625)),
+        "gpt-5.6-sol" => (2.50, 0.25, 15.0, Some(3.125)),
+        "gpt-5.6-terra" => (1.0, 0.10, 6.0, Some(1.25)),
+        "gpt-5.6-luna" => (0.10, 0.01, 0.60, Some(0.125)),
+        "gpt-5.5" => (2.50, 0.25, 15.0, None),
+        "gpt-5.4-mini" => (0.75, 0.075, 4.50, None),
+        "gpt-5.3-codex" | "gpt-5.2" => (1.75, 0.175, 14.0, None),
+        _ => return None,
+    };
+    if u.total > 0 && u.input + u.output == 0 {
+        return None;
+    }
+    let cached = u.cached.min(u.input);
+    let written = u.write.min((u.input - cached).max(0));
+    let write_cost = if written == 0 {
+        0.0
+    } else {
+        written as f64 * write?
+    };
+    Some(
+        ((u.input - cached - written) as f64 * input
+            + cached as f64 * cache
+            + u.output as f64 * output
+            + write_cost)
+            / 1_000_000.0,
+    )
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Cursor {
+    offset: u64,
+    header: String,
+    session: String,
+    account: String,
+    cwd: String,
+    model: String,
+    total: Usage,
+}
+
+fn codex_file(db: &Connection, path: &Path) -> Result<()> {
+    let name = path.to_string_lossy();
+    let sig = signature(path)?;
+    let old = checkpoint::<Cursor>(db, &name)?;
+    if old.as_ref().is_some_and(|(stored, _)| stored == &sig) {
+        return Ok(());
+    }
+
+    let mut rd = BufReader::new(File::open(path)?);
+    let mut first = Vec::new();
+    rd.read_until(b'\n', &mut first)?;
+    let head = store::hash(&String::from_utf8_lossy(&first));
+    let len = rd.get_ref().metadata()?.len();
+    let extend = old.as_ref().is_some_and(|(old_sig, s)| {
+        s.offset <= len
+            && s.header == head
+            && old_sig
+                .split(':')
+                .next()
+                .and_then(|n| n.parse::<u64>().ok())
+                .is_some_and(|n| n < len)
+    });
+    let mut state = if extend {
+        old.map(|(_, s)| s).unwrap_or_default()
+    } else {
+        Cursor {
+            header: head,
+            ..Default::default()
+        }
+    };
+    rd.seek(SeekFrom::Start(state.offset))?;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let size = rd.read_until(b'\n', &mut line)?;
+        if size == 0 {
+            break;
+        }
+        let parsed = serde_json::from_slice::<Value>(&line);
+        if parsed.is_err() && !line.ends_with(b"\n") {
+            break;
+        }
+        let offset = state.offset;
+        state.offset += size as u64;
+        let Ok(v) = parsed else { continue };
+        let payload = &v["payload"];
+        let ts = timestamp(&v["timestamp"]).unwrap_or_default();
+        match get_str(&v, "type") {
+            "session_meta" => {
+                state.session = payload["session_id"]
+                    .as_str()
+                    .or_else(|| payload["id"].as_str())
+                    .unwrap_or("")
+                    .into();
+                let account = get_str(payload, "creator_account_id");
+                state.account = if account.is_empty()
+                    || !matches!(get_str(payload, "model_provider"), "" | "openai")
+                {
+                    String::new()
+                } else {
+                    remote::codex_scope(account)
+                };
+                state.cwd = workspace(get_str(payload, "cwd"));
+                store::add_project(db, "codex", &state.cwd, "session", ts)?;
+            }
+            "turn_context" => {
+                let dir = workspace(get_str(payload, "cwd"));
+                if !dir.is_empty() {
+                    state.cwd = dir;
+                    store::add_project(db, "codex", &state.cwd, "session", ts)?;
+                }
+                if let Some(m) = payload["model"].as_str() {
+                    state.model = m.into();
+                }
+            }
+            "event_msg"
+                if get_str(payload, "type") == "token_count" && !state.session.is_empty() =>
+            {
+                let info = &payload["info"];
+                let cumulative = &info["total_token_usage"];
+                if !cumulative.is_object() {
+                    continue;
+                }
+                let current = Usage::read(cumulative);
+                let inc = current.difference(state.total, Usage::read(&info["last_token_usage"]));
+                state.total = current;
+                // Session ID + timestamp + cumulative position deduplicates a copied or archived rollout.
+                let id = format!(
+                    "codex:{}:{}:{}:{}",
+                    state.session,
+                    get_str(&v, "timestamp"),
+                    current.total,
+                    offset
+                );
+                store::append(
+                    db,
+                    Event {
+                        id: &id,
+                        agent: "codex",
+                        account: &state.account,
+                        source: "codex-session",
+                        ts,
+                        model: &state.model,
+                        tokens: inc.total,
+                        cost: codex_cost(&state.model, inc),
+                        project: &state.cwd,
+                    },
+                )?;
+            }
+            _ => {}
+        }
+    }
+    save_checkpoint(db, &name, &sig, &state)
+}
+
+fn agy_projects(root: &Path) -> HashMap<String, Vec<String>> {
+    let mut result = HashMap::new();
+    let Ok(db) = Connection::open_with_flags(
+        root.join("conversation_summaries.db"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return result;
+    };
+    let Ok(mut stmt) =
+        db.prepare("SELECT conversation_id, workspace_uris FROM conversation_summaries")
+    else {
+        return result;
+    };
+    let Ok(mut rows) = stmt.query([]) else {
+        return result;
+    };
+    while let Ok(Some(row)) = rows.next() {
+        let (Ok(id), Ok(raw)) = (row.get::<_, String>(0), row.get::<_, String>(1)) else {
+            continue;
+        };
+        let Ok(uris) = serde_json::from_str::<Vec<String>>(&raw) else {
+            continue;
+        };
+        let projects: Vec<_> = uris
+            .iter()
+            .map(|s| workspace(s))
+            .filter(|p| !p.is_empty())
+            .collect();
+        if !projects.is_empty() {
+            result.insert(id, projects);
+        }
+    }
+    result
+}
+
+fn agy_key(cascade: &str, step: i64) -> String {
+    format!("agy:cli:{cascade}:{step}")
+}
+
+#[derive(Serialize, Deserialize)]
+struct ObservedLogin {
+    signature: String,
+    scope: String,
+    since: i64,
+}
+
+fn observe_agy(db: &Connection, now: i64) -> Result<Option<ObservedLogin>> {
+    let path = remote::agy_identity_file();
+    let current = signature(&path)
+        .ok()
+        .zip(remote::agy_email())
+        .filter(|(sig, _)| signature(&path).is_ok_and(|s| &s == sig));
+    let login = current.map(|(signature, email)| {
+        let scope = remote::agy_scope(&email);
+        let old = store::get::<ObservedLogin>(db, "agy-observed-login");
+        let since = old
+            .filter(|row| row.signature == signature && row.scope == scope)
+            .map_or(now, |r| r.since);
+        ObservedLogin {
+            signature,
+            scope,
+            since,
+        }
+    });
+    store::set(db, "agy-observed-login", &login)?;
+    Ok(login)
+}
+
+fn agy_plugin(db: &Connection, path: &Path, projects: &HashMap<String, Vec<String>>) -> Result<()> {
+    let name = path.to_string_lossy();
+    let sig = signature(path)?;
+    if checkpoint::<()>(db, &name)?.is_some_and(|(s, _)| s == sig) {
+        return Ok(());
+    }
+    let bytes = fs::read(path)?;
+    let data: Value =
+        serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?;
+    let Some(calls) = data["calls"].as_object() else {
+        return Ok(());
+    };
+    for (key, row) in calls {
+        if get_str(row, "source") != "cli" {
+            continue;
+        }
+        let cascade = get_str(row, "cascadeId");
+        let id = match (cascade, row["stepIndex"].as_i64()) {
+            ("", _) | (_, None) => format!("agy:call:{key}"),
+            (_, Some(step)) => agy_key(cascade, step),
+        };
+        let scope = row["accountScopeKey"]
+            .as_str()
+            .or_else(|| data["accountScopeKey"].as_str())
+            .unwrap_or("");
+        let account = if scope.starts_with("acct_")
+            && scope.len() == 21
+            && scope[5..].bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            scope
+        } else {
+            ""
+        };
+        let ts = timestamp(&row["timestamp"])
+            .or_else(|| timestamp(&row["created_at"]))
+            .unwrap_or_default();
+        let model = [
+            get_str(row, "modelExactId"),
+            get_str(row, "model"),
+            get_str(row, "requestedModel"),
+        ]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or("");
+        let cost = row["isPriced"]
+            .as_bool()
+            .unwrap_or(false)
+            .then(|| row["costUSD"].as_f64())
+            .flatten();
+        let project = projects
+            .get(cascade)
+            .and_then(|p| p.first())
+            .map_or("", String::as_str);
+        store::append(
+            db,
+            Event {
+                id: &id,
+                agent: "agy",
+                account,
+                source: "agy-plugin",
+                ts,
+                model,
+                tokens: tokens(row, "totalTokens"),
+                cost,
+                project,
+            },
+        )?;
+    }
+    save_checkpoint(db, &name, &sig, &())
+}
+
+fn agy_transcript(
+    db: &Connection,
+    path: &Path,
+    projects: &HashMap<String, Vec<String>>,
+    login: Option<&ObservedLogin>,
+) -> Result<()> {
+    let name = path.to_string_lossy();
+    let sig = signature(path)?;
+    if checkpoint::<()>(db, &name)?.is_some_and(|(s, _)| s == sig) {
+        return Ok(());
+    }
+    // brain/<conversation>/.system_generated/logs/transcript_full.jsonl
+    let Some(cascade) = path
+        .ancestors()
+        .nth(3)
+        .and_then(Path::file_name)
+        .and_then(|s| s.to_str())
+    else {
+        return Ok(());
+    };
+    let project = projects
+        .get(cascade)
+        .and_then(|p| p.first())
+        .map_or("", String::as_str);
+    let rd = BufReader::new(File::open(path)?);
+    let mut seen_invalid = false;
+    for line in rd.lines() {
+        let line = line?;
+        let Ok(row) = serde_json::from_str::<Value>(&line) else {
+            seen_invalid = true;
+            continue;
+        };
+        if get_str(&row, "type") != "PLANNER_RESPONSE" || get_str(&row, "status") != "DONE" {
+            continue;
+        }
+        let Some(step) = row["step_index"].as_i64() else {
+            continue;
+        };
+        let Some(ts) = timestamp(&row["created_at"]) else {
+            continue;
+        };
+        let id = agy_key(cascade, step);
+        let total = tokens(&row, "input_tokens")
+            + tokens(&row, "cache_read_tokens")
+            + tokens(&row, "output_tokens")
+            + tokens(&row, "thinking_tokens");
+        let account = login
+            .filter(|row| ts > row.since)
+            .map_or("", |row| row.scope.as_str());
+        store::append(
+            db,
+            Event {
+                id: &id,
+                agent: "agy",
+                account,
+                source: "agy-transcript",
+                ts,
+                model: get_str(&row, "model"),
+                tokens: total,
+                cost: None,
+                project,
+            },
+        )?;
+    }
+    if !seen_invalid {
+        save_checkpoint(db, &name, &sig, &())?;
+    }
+    Ok(())
+}
+
+fn json_files(root: &Path, filter: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    WalkDir::new(root)
+        .max_depth(8)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(|x| x.ok())
+        .filter(|e| e.file_type().is_file() && e.file_name().to_str().is_some_and(&filter))
+        .map(|e| e.into_path())
+        .collect()
+}
+
+pub fn scan(conn: &mut Connection) -> Result<u32> {
+    let mut errors = 0;
+    let now = Utc::now().timestamp();
+    let codex = remote::codex_home();
+    let gemini = remote::gemini();
+    let cli = gemini.join("antigravity-cli");
+    let agy = gemini.join("antigravity");
+    let login = observe_agy(conn, now)?;
+    let mut projects = agy_projects(&agy);
+    for (conversation, dirs) in agy_projects(&cli) {
+        projects.entry(conversation).or_default().extend(dirs);
+    }
+    // Take a write transaction per source file so realtime ingestion doesn't block quota
+    // updates while walking directories. File offsets and new events commit together.
+    for root in ["sessions", "archived_sessions"] {
+        for path in json_files(&codex.join(root), |n| {
+            n.starts_with("rollout-") && n.ends_with(".jsonl")
+        }) {
+            let tx = conn.transaction()?;
+            match codex_file(&tx, &path) {
+                Ok(()) => tx.commit()?,
+                Err(_) => errors += 1,
+            }
+        }
+    }
+    for root in [&cli, &agy] {
+        let mut paths = json_files(&root.join("account_ledgers"), |n| {
+            n.ends_with(".json") && !n.contains(".bak")
+        });
+        let pricing = root.join("pricing_ledger_v1.json");
+        if pricing.is_file() {
+            paths.push(pricing);
+        }
+        for path in paths {
+            let tx = conn.transaction()?;
+            match agy_plugin(&tx, &path, &projects) {
+                Ok(()) => tx.commit()?,
+                Err(_) => errors += 1,
+            }
+        }
+    }
+    let transcripts = json_files(&cli.join("brain"), |n| {
+        n == "transcript_full.jsonl" || n == "transcript.jsonl"
+    });
+    for path in transcripts {
+        if path.file_name().is_some_and(|s| s == "transcript.jsonl")
+            && path.with_file_name("transcript_full.jsonl").is_file()
+        {
+            continue;
+        }
+        let tx = conn.transaction()?;
+        let stable = login.as_ref().filter(|row| {
+            signature(&remote::agy_identity_file()).is_ok_and(|s| s == row.signature)
+        });
+        match agy_transcript(&tx, &path, &projects, stable) {
+            Ok(()) => tx.commit()?,
+            Err(_) => errors += 1,
+        }
+    }
+    let tx = conn.transaction()?;
+    for project in projects.values().flatten() {
+        store::add_project(&tx, "agy", project, "session", now)?;
+    }
+    store::set(&tx, "local-at", &now)?;
+    store::set(&tx, "local-errors", &errors)?;
+    tx.commit()?;
+    Ok(errors)
+}
+
+pub fn watched_paths() -> Vec<PathBuf> {
+    vec![
+        remote::codex_home().join("sessions"),
+        remote::codex_home().join("archived_sessions"),
+        remote::gemini().join("antigravity"),
+        remote::gemini().join("antigravity-cli"),
+    ]
+}
