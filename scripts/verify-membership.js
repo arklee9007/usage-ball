@@ -32,7 +32,9 @@ void (async () => {
           month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
         }).replaceAll('/', '-');
         const signedOutLabel = agent === 'claude' || (agent === 'codex' && state === 'signed-out');
-        const account = identity?.label?.trim() || (signedOutLabel ? '未登录' : '—');
+        const label = identity?.alias || identity?.label?.trim();
+        const account = agent === 'agy' && label && identity?.plan ? label + ' · ' + identity.plan :
+          label || (signedOutLabel ? '未登录' : '—');
         const plan = identity?.plan?.trim() || '—';
         const resetCount = identity?.resetCount;
         const resetLine = agent === 'codex' && Number.isSafeInteger(resetCount)

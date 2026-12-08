@@ -1,8 +1,8 @@
-use chrono::{Duration, Local, NaiveDate, TimeZone, Utc};
+use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Utc};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, path::Path, time::Duration as Wait};
+use std::{collections::BTreeMap, fs, path::Path, time::Duration as Wait};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -11,6 +11,8 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 pub struct Identity {
     pub key: String,
     pub label: String,
+    #[serde(default)]
+    pub alias: Option<String>,
     pub plan: Option<String>,
     #[serde(default)]
     pub plan_expires_on: Option<NaiveDate>,
@@ -220,6 +222,10 @@ pub fn save_remote(c: &mut Connection, r: &Remote) -> Result<()> {
         let cache_key = format!("quota/{}/{}", r.agent, id.key);
         if r.quota_fetched {
             set(&tx, &cache_key, &(r.checked_at, &r.buckets))?;
+            tx.execute(
+                "DELETE FROM kv WHERE key=?1",
+                [format!("quota-corrected/{}/{}", r.agent, id.key)],
+            )?;
         }
         if let Some(official) = r.official_total {
             let local: i64 = tx.query_row(
@@ -284,12 +290,19 @@ pub struct View {
     historical: bool,
     attempted_at: Option<i64>,
     quota_at: Option<i64>,
+    quota_corrected: bool,
     local_at: Option<i64>,
     local_source_errors: Option<u32>,
     buckets: Vec<Bucket>,
     today: Stats,
     last30: Stats,
     total: Stats,
+    week: Stats,
+    quota_windows: Vec<Option<QuotaWindow>>,
+    first_recorded_day: Option<NaiveDate>,
+    last_recorded_day: Option<NaiveDate>,
+    recorded_days: u32,
+    coverage_note: Option<String>,
     days: BTreeMap<String, Stats>,
     history: Vec<(i64, String, String, i64, Option<f64>, String)>,
     unassigned_history: Vec<(i64, String, String, i64, Option<f64>, String)>,
@@ -300,6 +313,40 @@ pub struct View {
 }
 
 type Official = (i64, i64, i64, i64, bool, BTreeMap<String, i64>);
+
+#[derive(Serialize)]
+struct QuotaWindow {
+    start: i64,
+    through: i64,
+    usage: Stats,
+}
+
+impl QuotaWindow {
+    fn new(quota_at: i64, reset: i64) -> Option<Self> {
+        let start = reset.checked_sub(Duration::weeks(1).num_seconds())?;
+        let through = quota_at.min(reset.saturating_sub(1));
+        (start > 0 && through >= start).then(|| Self {
+            start,
+            through,
+            usage: Stats::default(),
+        })
+    }
+
+    fn add(&mut self, group: &str, model: &str, ts: i64, tokens: i64, cost: Option<f64>) {
+        if !(self.start..=self.through).contains(&ts) {
+            return;
+        }
+        let model = model.to_ascii_lowercase();
+        let belongs = match group {
+            "Gemini Models" => model.starts_with("gemini-"),
+            "Claude and GPT models" => model.starts_with("claude-") || model.starts_with("gpt-"),
+            _ => false,
+        };
+        if belongs {
+            self.usage.add(tokens, cost);
+        }
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -348,6 +395,33 @@ fn accounts(c: &Connection, agent: &str) -> Result<BTreeMap<String, Identity>> {
     Ok(result)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgyAccountDetails {
+    alias: Option<String>,
+    plan: Option<String>,
+    plan_expires_on: Option<NaiveDate>,
+    coverage_note: Option<String>,
+}
+
+fn agy_account_details(c: &Connection) -> BTreeMap<String, AgyAccountDetails> {
+    c.path()
+        .filter(|path| !path.is_empty())
+        .and_then(|path| fs::read(Path::new(path).with_file_name("agy-accounts.json")).ok())
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default()
+}
+
+impl AgyAccountDetails {
+    fn apply(&self, id: &mut Identity) {
+        id.alias.clone_from(&self.alias);
+        if self.plan.is_some() {
+            id.plan.clone_from(&self.plan);
+            id.plan_expires_on = self.plan_expires_on;
+        }
+    }
+}
+
 pub fn view(
     c: &Connection,
     agent: &str,
@@ -355,13 +429,23 @@ pub fn view(
     selected_account: Option<&str>,
 ) -> Result<View> {
     let active: Option<Remote> = get(c, &format!("active/{agent}"));
-    let current = active.as_ref().and_then(|r| r.identity.clone());
+    let details = if detailed && agent == "agy" {
+        agy_account_details(c)
+    } else {
+        BTreeMap::new()
+    };
+    let mut current = active.as_ref().and_then(|r| r.identity.clone());
     let current_account = current.as_ref().map(|id| id.key.clone());
     let mut accounts = if detailed && agent != "claude" {
         accounts(c, agent)?
     } else {
         BTreeMap::new()
     };
+    for id in accounts.values_mut().chain(current.iter_mut()) {
+        if let Some(details) = details.get(&id.key) {
+            details.apply(id);
+        }
+    }
     if let Some(id) = current.as_ref().filter(|_| detailed) {
         accounts.insert(id.key.clone(), id.clone());
     }
@@ -372,11 +456,25 @@ pub fn view(
     let historical = identity.is_some() && current_account.as_deref() != Some(account);
     let (quota_at, buckets) = get::<(i64, Vec<Bucket>)>(c, &format!("quota/{agent}/{account}"))
         .map_or((None, vec![]), |(ts, b)| (Some(ts), b));
+    let quota_corrected = get(c, &format!("quota-corrected/{agent}/{account}")).unwrap_or(false);
     let local = Local::now().date_naive();
     let cutoff = local - Duration::days(29);
+    let monday = local - Duration::days(i64::from(local.weekday().num_days_from_monday()));
     let mut today = Stats::default();
     let mut last30 = Stats::default();
     let mut total = Stats::default();
+    let mut week = Stats::default();
+    let mut quota_windows: Vec<_> = if agent == "agy" && detailed {
+        buckets
+            .iter()
+            .map(|group| QuotaWindow::new(quota_at?, group.weekly.resets_at?))
+            .collect()
+    } else {
+        vec![]
+    };
+    let mut first_recorded_day = None;
+    let mut last_recorded_day = None;
+    let mut recorded_days = 0;
     let mut unassigned = Stats::default();
     let mut by_day = BTreeMap::<NaiveDate, Stats>::new();
     let mut history = Vec::new();
@@ -385,12 +483,18 @@ pub fn view(
 
     if detailed {
         let mut stmt = c.prepare(
-            "SELECT e.ts,e.model,e.source,e.tokens,
+            "SELECT e.ts,e.model,
+                CASE WHEN e.agent='agy' AND e.source='agy-transcript'
+                          AND EXISTS (SELECT 1 FROM evidence v WHERE v.event=e.id AND v.source='agy-cli-log')
+                     THEN 'agy-cli-log' ELSE e.source END,
+                e.tokens,
                 COALESCE((SELECT MAX(cost) FROM evidence v WHERE v.event=e.id AND v.source='agy-plugin'),e.cost),
                 COALESCE((SELECT MIN(project) FROM evidence v WHERE v.event=e.id AND v.project!=''),''),
                 CASE WHEN e.agent='agy' THEN
-                    CASE WHEN (SELECT COUNT(DISTINCT account) FROM evidence v WHERE v.event=e.id AND account!='' AND source='agy-plugin')=1
-                         THEN (SELECT MAX(account) FROM evidence v WHERE v.event=e.id AND source='agy-plugin')
+                    CASE WHEN EXISTS (SELECT 1 FROM evidence v WHERE v.event=e.id AND account!='' AND source='agy-plugin')
+                         THEN (SELECT CASE WHEN COUNT(DISTINCT account)=1 THEN MAX(account) ELSE '' END FROM evidence v WHERE v.event=e.id AND account!='' AND source='agy-plugin')
+                         WHEN EXISTS (SELECT 1 FROM evidence v WHERE v.event=e.id AND account!='' AND source='agy-cli-log')
+                         THEN (SELECT CASE WHEN COUNT(DISTINCT account)=1 THEN MAX(account) ELSE '' END FROM evidence v WHERE v.event=e.id AND account!='' AND source='agy-cli-log')
                          WHEN (SELECT COUNT(DISTINCT account) FROM evidence v WHERE v.event=e.id AND account!='')=1
                          THEN (SELECT MAX(account) FROM evidence v WHERE v.event=e.id) ELSE '' END
                     ELSE e.account END
@@ -414,12 +518,26 @@ pub fn view(
                 continue;
             };
             let day = dt.date_naive();
+            if first_recorded_day != Some(day) {
+                recorded_days += 1;
+            }
+            first_recorded_day = Some(day);
+            last_recorded_day = last_recorded_day.or(Some(day));
             total.add(tokens, cost);
             if day == local {
                 today.add(tokens, cost);
             }
             if day >= cutoff && day <= local {
                 last30.add(tokens, cost);
+            }
+            if day >= monday && day <= local {
+                week.add(tokens, cost);
+            }
+            let model: String = r.get(1)?;
+            for (group, window) in buckets.iter().zip(&mut quota_windows) {
+                if let Some(window) = window {
+                    window.add(&group.name, &model, ts, tokens, cost);
+                }
             }
             if day >= local - Duration::days(300) && day <= local {
                 by_day.entry(day).or_default().add(tokens, cost);
@@ -430,7 +548,7 @@ pub fn view(
                 entry.0 += tokens;
             }
             if history.len() < 200 {
-                history.push((ts, r.get(1)?, r.get(2)?, tokens, cost, project));
+                history.push((ts, model, r.get(2)?, tokens, cost, project));
             }
         }
     }
@@ -479,6 +597,7 @@ pub fn view(
         .as_ref()
         .map(|r| r.usage_status.clone())
         .unwrap_or_else(|| "pending".into());
+    let coverage_note = details.get(account).and_then(|d| d.coverage_note.clone());
     Ok(View {
         state: if historical {
             "historical".into()
@@ -501,12 +620,19 @@ pub fn view(
             active.map(|r| r.checked_at)
         },
         quota_at,
+        quota_corrected,
         local_at: get(c, "local-at"),
         local_source_errors: get(c, "local-errors"),
         buckets,
         today,
         last30,
         total,
+        week,
+        quota_windows,
+        first_recorded_day,
+        last_recorded_day,
+        recorded_days,
+        coverage_note,
         days: by_day
             .into_iter()
             .map(|(d, s)| (d.to_string(), s))
@@ -578,13 +704,15 @@ mod tests {
     #[test]
     fn offline_keeps_the_previous_accounts_quota_and_switches_are_isolated() {
         let mut c = memory();
-        let a = account("agy", "account-a", 24.0);
-        let b = account("agy", "account-b", 57.0);
+        let mut a = account("agy", "account-a", 24.0);
+        let mut b = account("agy", "account-b", 57.0);
+        b.checked_at = a.checked_at + 600;
         event(&c, "agy", "a", "account-a", 11, "agy-plugin");
         event(&c, "agy", "b", "account-b", 22, "agy-plugin");
         event(&c, "agy", "unknown", "", 33, "agy-transcript");
         event(&c, "agy", "b", "", 22, "agy-transcript");
         save_remote(&mut c, &a).unwrap();
+        set(&c, "quota-corrected/agy/account-a", &true).unwrap();
         let mut offline = Remote::new("agy");
         offline.state = "offline".into();
         offline.identity = a.identity.clone();
@@ -593,12 +721,14 @@ mod tests {
         let v = view(&c, "agy", true, None).unwrap();
         assert_eq!(v.identity.unwrap().key, "account-a");
         assert_eq!(v.quota_at, Some(a.checked_at));
+        assert!(v.quota_corrected);
         assert_eq!(v.total.tokens, 11);
         assert_eq!(v.unassigned.tokens, 33);
 
         save_remote(&mut c, &b).unwrap();
         let v = view(&c, "agy", true, None).unwrap();
         assert_eq!(v.buckets[0].weekly.remaining, Some(57.0));
+        assert_eq!(v.quota_at, Some(b.checked_at));
         assert_eq!(v.total.tokens, 22);
         assert_eq!(v.unassigned.tokens, 33);
         let history = view(&c, "agy", true, Some("account-a")).unwrap();
@@ -607,6 +737,7 @@ mod tests {
         assert_eq!(history.buckets[0].weekly.remaining, Some(24.0));
         assert_eq!(history.total.tokens, 11);
         assert_eq!(history.quota_at, Some(a.checked_at));
+        assert!(history.quota_corrected);
         let mut unknown = Remote::new("agy");
         unknown.state = "identity-unknown".into();
         save_remote(&mut c, &unknown).unwrap();
@@ -618,8 +749,28 @@ mod tests {
         let v = view(&c, "agy", true, None).unwrap();
         assert!(v.identity.is_none());
         assert!(v.quota_at.is_none());
+        a.checked_at += 900;
         save_remote(&mut c, &a).unwrap();
-        assert_eq!(view(&c, "agy", true, None).unwrap().total.tokens, 11);
+        let v = view(&c, "agy", true, None).unwrap();
+        assert_eq!(v.total.tokens, 11);
+        assert_eq!(v.quota_at, Some(a.checked_at));
+        assert!(!v.quota_corrected);
+    }
+
+    #[test]
+    fn recovered_ledger_evidence_is_deduplicated_and_conflicts_stay_unassigned() {
+        let mut c = memory();
+        save_remote(&mut c, &account("agy", "current", 24.0)).unwrap();
+        event(&c, "agy", "recovered", "stale", 37, "agy-transcript");
+        event(&c, "agy", "recovered", "current", 37, "agy-cli-log");
+        event(&c, "agy", "recovered", "current", 37, "agy-cli-log");
+        event(&c, "agy", "conflict", "current", 11, "agy-cli-log");
+        event(&c, "agy", "conflict", "another", 11, "agy-cli-log");
+        let v = view(&c, "agy", true, None).unwrap();
+        assert_eq!(v.total.tokens, 37);
+        assert_eq!(v.week.tokens, 37);
+        assert_eq!(v.unassigned.tokens, 11);
+        assert_eq!(v.history[0].2, "agy-cli-log");
     }
 
     #[test]

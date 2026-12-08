@@ -2,7 +2,7 @@ use crate::{
     remote,
     store::{self, Event, Result},
 };
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -328,42 +328,110 @@ fn agy_projects(root: &Path) -> HashMap<String, Vec<String>> {
     result
 }
 
-fn agy_key(cascade: &str, step: i64) -> String {
-    format!("agy:cli:{cascade}:{step}")
+fn agy_key(source: &str, cascade: &str, step: i64) -> String {
+    format!("agy:{source}:{cascade}:{step}")
 }
 
-#[derive(Serialize, Deserialize)]
-struct ObservedLogin {
-    signature: String,
-    scope: String,
-    since: i64,
+#[derive(Serialize)]
+struct AgyTurn {
+    start: i64,
+    end: i64,
+    account: String,
 }
 
-fn observe_agy(db: &Connection, path: &Path, now: i64) -> Result<Option<ObservedLogin>> {
-    let current = signature(path)
-        .ok()
-        .and_then(|sig| remote::agy_email(path).map(|email| (sig, email)))
-        .filter(|(sig, _)| signature(path).is_ok_and(|s| &s == sig));
-    let login = current.map(|(signature, email)| {
-        let scope = remote::agy_scope(&email);
-        let old = store::get::<ObservedLogin>(db, "agy-observed-login");
-        let since = old
-            .filter(|row| row.signature == signature && row.scope == scope)
-            .map_or(now, |r| r.since);
-        ObservedLogin {
-            signature,
-            scope,
-            since,
+fn agy_log_time(line: &str, file_date: NaiveDate) -> Option<i64> {
+    let stamp = line.get(1..21)?;
+    let month: u32 = stamp.get(..2)?.parse().ok()?;
+    let year = match (file_date.month(), month) {
+        (12, 1) => file_date.year() + 1,
+        (1, 12) => file_date.year() - 1,
+        _ => file_date.year(),
+    };
+    let dt = NaiveDateTime::parse_from_str(&format!("{year}{stamp}"), "%Y%m%d %H:%M:%S%.f").ok()?;
+    Local
+        .from_local_datetime(&dt)
+        .single()
+        .map(|d| d.timestamp())
+}
+
+fn agy_log_turns(log: &str, date: NaiveDate) -> Vec<(&str, AgyTurn)> {
+    let Some(email) = remote::agy_log_account(log) else {
+        return vec![];
+    };
+    let account = remote::agy_scope(email);
+    let mut authenticated = false;
+    let mut requests = Vec::new();
+    let mut last = 0;
+    for line in log.lines() {
+        let Some(ts) = agy_log_time(line, date) else {
+            continue;
+        };
+        last = last.max(ts);
+        authenticated |= remote::agy_authenticated_email(line).is_some();
+        if let Some((prefix, rest)) = line.split_once("] Sending user message to conversation ") {
+            if authenticated
+                && prefix
+                    .split_whitespace()
+                    .last()
+                    .is_some_and(|s| s.starts_with("server.go:"))
+            {
+                if let Some(cascade) = rest.split_whitespace().next() {
+                    requests.push((cascade, ts));
+                }
+            }
         }
-    });
-    store::set(db, "agy-observed-login", &login)?;
-    Ok(login)
+    }
+    requests
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &(cascade, start))| {
+            let end = requests.get(i + 1).map_or(last, |(_, ts)| ts - 1);
+            (end >= start).then(|| {
+                (
+                    cascade,
+                    AgyTurn {
+                        start,
+                        end,
+                        account: account.clone(),
+                    },
+                )
+            })
+        })
+        .collect()
+}
+
+fn agy_cli_turns(root: &Path) -> HashMap<String, Vec<AgyTurn>> {
+    let mut turns = HashMap::<String, Vec<AgyTurn>>::new();
+    let mut paths = json_files(root, |n| n.starts_with("cli-") && n.ends_with(".log"));
+    paths.sort_unstable();
+    for path in paths {
+        let Some(date) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.get(4..12))
+            .and_then(|part| NaiveDate::parse_from_str(part, "%Y%m%d").ok())
+        else {
+            continue;
+        };
+        if let Ok(log) = fs::read_to_string(&path) {
+            for (cascade, turn) in agy_log_turns(&log, date) {
+                turns.entry(cascade.to_owned()).or_default().push(turn);
+            }
+        }
+    }
+    turns
+}
+
+fn agy_turn_account(turns: &[AgyTurn], ts: i64) -> Option<&str> {
+    let mut candidates = turns.iter().filter(|t| (t.start..=t.end).contains(&ts));
+    let account = &candidates.next()?.account;
+    candidates.all(|t| t.account == *account).then_some(account)
 }
 
 fn agy_plugin(db: &Connection, path: &Path, projects: &HashMap<String, Vec<String>>) -> Result<()> {
     let name = path.to_string_lossy();
     let sig = signature(path)?;
-    if checkpoint::<()>(db, &name)?.is_some_and(|(s, _)| s == sig) {
+    if checkpoint::<u8>(db, &name)?.is_some_and(|(s, version)| s == sig && version == 2) {
         return Ok(());
     }
     let bytes = fs::read(path)?;
@@ -373,13 +441,15 @@ fn agy_plugin(db: &Connection, path: &Path, projects: &HashMap<String, Vec<Strin
         return Ok(());
     };
     for (key, row) in calls {
-        if get_str(row, "source") != "cli" {
+        let source = get_str(row, "source");
+        if !matches!(source, "cli" | "desktop") {
             continue;
         }
         let cascade = get_str(row, "cascadeId");
         let id = match (cascade, row["stepIndex"].as_i64()) {
-            ("", _) | (_, None) => format!("agy:call:{key}"),
-            (_, Some(step)) => agy_key(cascade, step),
+            ("", _) | (_, None) if source == "cli" => format!("agy:call:{key}"),
+            ("", _) | (_, None) => format!("agy:desktop:call:{key}"),
+            (_, Some(step)) => agy_key(source, cascade, step),
         };
         let scope = row["accountScopeKey"]
             .as_str()
@@ -393,6 +463,9 @@ fn agy_plugin(db: &Connection, path: &Path, projects: &HashMap<String, Vec<Strin
         } else {
             ""
         };
+        if source == "desktop" && account.is_empty() {
+            continue;
+        }
         let ts = timestamp(&row["timestamp"])
             .or_else(|| timestamp(&row["created_at"]))
             .unwrap_or_default();
@@ -428,20 +501,16 @@ fn agy_plugin(db: &Connection, path: &Path, projects: &HashMap<String, Vec<Strin
             },
         )?;
     }
-    save_checkpoint(db, &name, &sig, &())
+    save_checkpoint(db, &name, &sig, &2)
 }
 
 fn agy_transcript(
     db: &Connection,
     path: &Path,
     projects: &HashMap<String, Vec<String>>,
-    login: Option<&ObservedLogin>,
+    turns: &HashMap<String, Vec<AgyTurn>>,
 ) -> Result<()> {
     let name = path.to_string_lossy();
-    let sig = signature(path)?;
-    if checkpoint::<()>(db, &name)?.is_some_and(|(s, _)| s == sig) {
-        return Ok(());
-    }
     // brain/<conversation>/.system_generated/logs/transcript_full.jsonl
     let Some(cascade) = path
         .ancestors()
@@ -451,6 +520,15 @@ fn agy_transcript(
     else {
         return Ok(());
     };
+    let turns = turns.get(cascade).map_or(&[][..], Vec::as_slice);
+    let sig = format!(
+        "{}:{}",
+        signature(path)?,
+        store::hash(&serde_json::to_string(turns)?)
+    );
+    if checkpoint::<()>(db, &name)?.is_some_and(|(s, _)| s == sig) {
+        return Ok(());
+    }
     let project = projects
         .get(cascade)
         .and_then(|p| p.first())
@@ -472,21 +550,23 @@ fn agy_transcript(
         let Some(ts) = timestamp(&row["created_at"]) else {
             continue;
         };
-        let id = agy_key(cascade, step);
+        let id = agy_key("cli", cascade, step);
         let total = tokens(&row, "input_tokens")
             + tokens(&row, "cache_read_tokens")
             + tokens(&row, "output_tokens")
             + tokens(&row, "thinking_tokens");
-        let account = login
-            .filter(|row| ts > row.since)
-            .map_or("", |row| row.scope.as_str());
+        let account = agy_turn_account(turns, ts).unwrap_or("");
         store::append(
             db,
             Event {
                 id: &id,
                 agent: "agy",
                 account,
-                source: "agy-transcript",
+                source: if account.is_empty() {
+                    "agy-transcript"
+                } else {
+                    "agy-cli-log"
+                },
                 ts,
                 model: get_str(&row, "model"),
                 tokens: total,
@@ -519,7 +599,6 @@ pub fn scan(conn: &mut Connection) -> Result<u32> {
     let gemini = remote::gemini();
     let cli = gemini.join("antigravity-cli");
     let agy = gemini.join("antigravity");
-    let login_path = remote::agy_identity_file();
     let mut projects = agy_projects(&agy);
     for (conversation, dirs) in agy_projects(&cli) {
         projects.entry(conversation).or_default().extend(dirs);
@@ -537,7 +616,6 @@ pub fn scan(conn: &mut Connection) -> Result<u32> {
             }
         }
     }
-    let login = observe_agy(conn, &login_path, now)?;
     for root in [&cli, &agy] {
         let mut paths = json_files(&root.join("account_ledgers"), |n| {
             n.ends_with(".json") && !n.contains(".bak")
@@ -557,6 +635,7 @@ pub fn scan(conn: &mut Connection) -> Result<u32> {
     let transcripts = json_files(&cli.join("brain"), |n| {
         n == "transcript_full.jsonl" || n == "transcript.jsonl"
     });
+    let turns = agy_cli_turns(&cli.join("log"));
     for path in transcripts {
         if path.file_name().is_some_and(|s| s == "transcript.jsonl")
             && path.with_file_name("transcript_full.jsonl").is_file()
@@ -564,10 +643,7 @@ pub fn scan(conn: &mut Connection) -> Result<u32> {
             continue;
         }
         let tx = conn.transaction()?;
-        let stable = login
-            .as_ref()
-            .filter(|row| signature(&login_path).is_ok_and(|s| s == row.signature));
-        match agy_transcript(&tx, &path, &projects, stable) {
+        match agy_transcript(&tx, &path, &projects, &turns) {
             Ok(()) => tx.commit()?,
             Err(_) => errors += 1,
         }
@@ -596,24 +672,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn next_agy_sync_observes_a_replaced_login() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("login.json");
-        let db = Connection::open_in_memory()?;
-        db.execute_batch("CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT NOT NULL)")?;
-
-        fs::write(&path, r#"{"id_token_email":"first@example.test"}"#)?;
-        let first = observe_agy(&db, &path, 100)?.unwrap();
-        assert_eq!(first.scope, remote::agy_scope("first@example.test"));
-        assert_eq!(observe_agy(&db, &path, 110)?.unwrap().since, 100);
-
-        fs::write(&path, r#"{"id_token_email":"second@example.test"}"#)?;
-        let switched = observe_agy(&db, &path, 120)?.unwrap();
-        assert_ne!(switched.signature, first.signature);
-        assert_eq!(switched.scope, remote::agy_scope("second@example.test"));
-        assert_eq!(switched.since, 120);
-        let saved: ObservedLogin = store::get(&db, "agy-observed-login").unwrap();
-        assert_eq!(saved.scope, switched.scope);
-        Ok(())
+    fn agy_transcript_attribution_requires_an_authenticated_turn() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        let first = concat!(
+            "I1208 11:00:01.110000 1 server_oauth.go:226] OAuth: authenticated successfully as first@example.test\n",
+            "I1208 11:00:04.110000 1 server.go:1887] Sending user message to conversation one\n",
+            "I1208 11:00:22.110000 1 server.go:1337] Stream goroutine exited for one\n",
+        );
+        let second = first.replace("first@", "second@");
+        let mut turns = agy_log_turns(first, date);
+        let (_, turn) = turns.pop().unwrap();
+        let start = turn.start;
+        let end = turn.end;
+        let scope = remote::agy_scope("first@example.test");
+        let mut candidates = vec![turn];
+        assert_eq!(
+            agy_turn_account(&candidates, start + 5),
+            Some(scope.as_str())
+        );
+        assert!(agy_turn_account(&candidates, start - 1).is_none());
+        assert!(agy_turn_account(&candidates, end + 1).is_none());
+        candidates.push(agy_log_turns(&second, date).pop().unwrap().1);
+        assert!(agy_turn_account(&candidates, start + 5).is_none());
+        assert!(agy_log_turns(&format!("{first}{second}"), date).is_empty());
     }
 }
