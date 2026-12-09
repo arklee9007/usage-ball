@@ -37,7 +37,9 @@ Orb close-up
 
 | Platform | Installer | Download |
 | --- | --- | --- |
-| Windows 10 / 11 (x64) | `Usage-Ball-1.0.1-x64-setup.exe` (NSIS) | [v1.0.1 Release](https://github.com/arklee9007/usage-ball/releases/tag/v1.0.1) · [All releases](https://github.com/arklee9007/usage-ball/releases) |
+| Windows 10 / 11 (x64) | `Usage-Ball-1.0.1-x64-fix6-setup.exe` (NSIS) | [v1.0.1 Release](https://github.com/arklee9007/usage-ball/releases/tag/v1.0.1) · [All releases](https://github.com/arklee9007/usage-ball/releases) |
+
+Windows 10 / 11 64-bit (x64, Intel / AMD) only. No macOS version, and no build for ARM-based Windows (e.g. Snapdragon) either.
 
 ## Install
 

@@ -37,7 +37,9 @@ Usage Ball 是一款 Windows 桌面悬浮球，可随时查看 Codex 和反重�
 
 | 平台 | 安装包 | 下载 |
 | --- | --- | --- |
-| Windows 10 / 11（x64） | `Usage-Ball-1.0.1-x64-setup.exe`（NSIS） | [v1.0.1 Release](https://github.com/arklee9007/usage-ball/releases/tag/v1.0.1) · [全部版本](https://github.com/arklee9007/usage-ball/releases) |
+| Windows 10 / 11（x64） | `Usage-Ball-1.0.1-x64-fix6-setup.exe`（NSIS） | [v1.0.1 Release](https://github.com/arklee9007/usage-ball/releases/tag/v1.0.1) · [全部版本](https://github.com/arklee9007/usage-ball/releases) |
+
+仅支持 Windows 10 / 11 64 位（x64，英特尔 / AMD 处理器）。没有 Mac 版，ARM 版 Windows（高通骁龙等）也没有对应的安装包。
 
 ## 安装
 
