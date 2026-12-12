@@ -37,7 +37,9 @@ export function installResize(root,surface,canStart,apply) {
         const height=Math.min(previous.height,request.size[1])
         if(width<previous.width||height<previous.height) {
           surface.place({...previous,width,height})
-          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+          // The first callback precedes the preview paint. Allow two
+          // more compositor frames before changing the native clip.
+          for(let i=0;i<3;i++)await new Promise(resolve=>requestAnimationFrame(resolve))
         }
         let view
         try { view=await apply(request) }
