@@ -85,10 +85,12 @@ export function mount(root, resize) {
       draw()
       if(resize) {
         // WebView2 can still be presenting an older surface when Windows
-        // resizes the HWND. On contraction let two paints retire first.
+        // resizes the HWND. Keep a short paint buffer during contraction,
+        // especially for the first frame of a full dashboard at the top
+        // of the screen where moving the HWND cannot hide a stale edge.
         const shrinking=from>to && from>0
         if(shrinking) sizes.push(progress)
-        const value=shrinking?(sizes.length>2?sizes.shift():from):progress
+        const value=shrinking?(sizes.length>4?sizes.shift():from):progress
         pending=pending.then(()=>resize(value)).catch(console.error)
         await pending
         if(id!==animation)return
