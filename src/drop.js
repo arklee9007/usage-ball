@@ -29,7 +29,10 @@ export function mountDrop(root,surface,resize) {
     const width=level?surface.width:innerWidth
     const extra=Math.max(0,Math.min(amount,width-92))
     const span=92+extra
-    const origin=level?(width-544)/2:left?width-span:0
+    // When opening to the left, the HWND already moves to keep its right
+    // edge anchored. On close draw inside the upcoming, smaller bounds.
+    // Offsetting by the stale viewport width would clip the orb itself.
+    const origin=level?(width-544)/2:0
     drop.style.width=span+'px'
     drop.style.left=origin+'px'
     drop.style.top=level===2?'60px':'0'
@@ -54,7 +57,7 @@ export function mountDrop(root,surface,resize) {
   const paint=()=>new Promise(resolve=>requestAnimationFrame(resolve))
   async function animate(open) {
     const from=amount,to=open?extension:0
-    const duration=matchMedia('(prefers-reduced-motion: reduce)').matches?0:open?310:230
+    const duration=matchMedia('(prefers-reduced-motion: reduce)').matches?0:open?310:left?340:230
     const start=performance.now()
     const queue=[]
     let t=0

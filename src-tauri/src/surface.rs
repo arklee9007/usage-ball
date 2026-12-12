@@ -288,7 +288,7 @@ pub fn start(w: &WebviewWindow, saved: Option<[i32; 2]>) -> store::Result<()> {
     let margin = initial.px(BALL + 24.);
     initial.anchor = saved.unwrap_or([r - margin, b - margin]);
     initial.snap(false);
-    drag::install(w)?;
+    drag::install(w, initial.bounds())?;
     initial.apply(w)?;
     *w.state::<App>().surface.lock().map_err(message)? = initial;
     let hwnd = w.hwnd()?.0 as usize;

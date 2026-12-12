@@ -26,10 +26,12 @@ pub(super) fn request_size(width: i32, height: i32) {
 
 thread_local! {
     static WINDOW: OnceCell<WebviewWindow> = const { OnceCell::new() };
+    static START_BOUNDS: Cell<Option<[i32; 4]>> = const { Cell::new(None) };
     static OFFSET: Cell<Option<(i32,i32)>> = const { Cell::new(None) };
 }
 
-pub(super) fn install(window: &WebviewWindow) -> store::Result<()> {
+pub(super) fn install(window: &WebviewWindow, bounds: [i32; 4]) -> store::Result<()> {
+    START_BOUNDS.set(Some(bounds));
     WINDOW
         .with(|w| w.set(window.clone()))
         .map_err(|_| "Duplicate drag handler")?;
@@ -52,13 +54,25 @@ unsafe extern "system" fn handle(
             let result = DefSubclassProc(hwnd, msg, wp, lp);
             let size = REQUESTED_SIZE.load(Ordering::Acquire);
             let pos = &mut *(lp as *mut WINDOWPOS);
+            // A first-show placement may still be clamped for the wider
+            // system tracking size. Stop pinning as soon as motion begins.
+            if let Some([x, y, w, h]) = START_BOUNDS.get() {
+                if (size >> 32) as i32 != w || size as i32 != h {
+                    START_BOUNDS.set(None);
+                } else if pos.flags & SWP_NOMOVE == 0 {
+                    pos.x = x;
+                    pos.y = y;
+                }
+            }
             if size != 0 && pos.flags & SWP_NOSIZE == 0 {
                 pos.cx = (size >> 32) as i32;
                 pos.cy = size as i32;
             }
             return result;
         }
+        WM_ENTERSIZEMOVE | WM_DPICHANGED => START_BOUNDS.set(None),
         WM_NCLBUTTONDOWN if wp == HTCAPTION as usize => {
+            START_BOUNDS.set(None);
             let mut full = 0i32;
             SystemParametersInfoW(SPI_GETDRAGFULLWINDOWS, 0, (&mut full as *mut i32).cast(), 0);
             if full == 0 {
