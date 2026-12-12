@@ -6,12 +6,16 @@ Usage Ball 是一款 Windows 桌面悬浮球，可随时查看 Codex 和反重�
 
 ## 功能
 
-- **桌面悬浮球**显示剩余额度，单击打开面板。拖动时小球和面板一起移动，拖至工作区边缘可像水滴一样收起，点窄边恢复。
+- **桌面悬浮球**显示剩余额度，单击展开六圈胶囊，再点圈展开整板。可直接拖动小球、胶囊或整板标题栏。将小球拖至工作区边缘可像水滴一样收起，点窄边恢复。
 - **额度与账号**展示用量窗口、重置时间、会员信息和服务返回的 Codex 额度重置卡次数，可切换查看当前或历史账号。Claude Code 为预留页。
 - **消耗历史与项目快照**展示本机 Token 明细、活动热图和 API 等值成本估算，支持按本机目录查看项目活动。
 - **同步与桌面设置**支持手动同步、定时同步、启动时同步、Windows 登录后自动启动，以及面板置顶和浅色／深色主题。
 
-## 截图
+## iPhone 小组件
+
+电脑上存在 iCloud Drive 目录时，联网同步结束后会将账号标签、剩余额度和更新时间写入 `AgentWidget/agent-usage.json`。在 Scriptable 中为该目录创建名为 `AgentWidget` 的书签，使用 [小组件脚本](widget/usage-ball-widget.js)。
+
+## 截图（v1.0.1 旧版）
 
 用量面板（演示数据）
 
@@ -37,7 +41,7 @@ Usage Ball 是一款 Windows 桌面悬浮球，可随时查看 Codex 和反重�
 
 | 平台 | 安装包 | 下载 |
 | --- | --- | --- |
-| Windows 10 / 11（x64） | `Usage-Ball-1.0.1-x64-fix6-setup.exe`（NSIS） | [v1.0.1 Release](https://github.com/arklee9007/usage-ball/releases/tag/v1.0.1) · [全部版本](https://github.com/arklee9007/usage-ball/releases) |
+| Windows 10 / 11（x64） | `Usage-Ball-1.1.0-x64-setup.exe`（NSIS） | [v1.1.0 Release](https://github.com/arklee9007/usage-ball/releases/tag/v1.1.0) · [全部版本](https://github.com/arklee9007/usage-ball/releases) |
 
 仅支持 Windows 10 / 11 64 位（x64，英特尔 / AMD 处理器）。没有 Mac 版，ARM 版 Windows（高通骁龙等）也没有对应的安装包。
 
@@ -51,7 +55,7 @@ Usage Ball 是一款 Windows 桌面悬浮球，可随时查看 Codex 和反重�
 
 ## 三步上手
 
-1. 打开 **Usage Ball**，单击桌面小球展开面板。
+1. 打开 **Usage Ball**，单击小球展开胶囊，再点胶囊里的圈展开整板。
 2. 选择 **Codex** 或 **反重力**，确认对应 CLI 已在本机登录，再点 **立即同步**。
 3. 查看 **额度**、**消耗历史**和**项目快照**。需要调整自动同步或开机启动时，打开 **同步设置**。
 
@@ -72,7 +76,7 @@ Windows x64 NSIS 安装包生成于 `src-tauri/target/release/bundle/nsis/`。�
 
 ## 版本
 
-当前版本为 **1.0.1**。正式版本使用 `主版本.次版本.修订号`，依次对应不兼容变更、向后兼容的新功能和修复。升级与回退方式见[版本管理](VERSIONING.md)，各版变更见[更新日志](CHANGELOG.md)。
+当前版本为 **1.1.0**。正式版本使用 `主版本.次版本.修订号`，依次对应不兼容变更、向后兼容的新功能和修复。升级与回退方式见[版本管理](VERSIONING.md)，各版变更见[更新日志](CHANGELOG.md)。
 
 ## 贡献
 

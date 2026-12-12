@@ -140,8 +140,8 @@ try {
             $result.profileDb = $snapshot
             $bothOnline = @($snapshot.active | Where-Object { $_[1] -eq 'online' -and $_[2] -ge $startedAt }).Count -eq 2
         }
-    } while (((@($result.webviewReady).Count -ne 2) -or !$bothOnline -or $snapshot.count -le 0) -and (Get-Date) -lt $deadline)
-    if (@($result.webviewReady).Count -ne 2 -or !$result.expandCollapse -or $snapshot.count -le 0 -or !$bothOnline) {
+    } while (((@($result.webviewReady).Count -ne 1) -or !$bothOnline -or $snapshot.count -le 0) -and (Get-Date) -lt $deadline)
+    if (@($result.webviewReady).Count -ne 1 -or !$result.expandCollapse -or $snapshot.count -le 0 -or !$bothOnline) {
         throw 'WebView or data import did not finish in time.'
     }
     Stop-Process -Id $app.Id

@@ -1,5 +1,5 @@
 {
   "identifier": "desktop",
-  "windows": ["ball", "panel"],
-  "permissions": ["core:default"]
+  "windows": ["ball"],
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

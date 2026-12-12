@@ -1,17 +1,14 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
-import { glass, moveOrb } from './orb.js'
-import './style.css'
 
-const container = document.querySelector('#app')
-const panel = window.usageBallView === 'panel' || new URLSearchParams(location.search).has('panel')
-const native = Boolean(window.__TAURI_INTERNALS__)
-if (native && panel) container.style.opacity='0'
-const agents = [
-  ['codex', 'Codex', '●'],
-  ['agy', '反重力', 'Λ'],
-  ['claude', 'Claude Code', '✳'],
-]
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { mount } from './orb.js'
+import './style.css'
+const container=document.querySelector('#app')
+const native=Boolean(window.__TAURI_INTERNALS__)
+const agents=[['claude','Claude Code'],['agy','反重力'],['codex','Codex']]
+const panel=()=>surface.level===2
+const badge=key=>'<span class="logo '+key+'" aria-hidden="true"></span>'
 const tabs = [['quota','额度'],['history','消耗历史'],['projects','项目快照'],['sync','同步设置']]
 const states = {
   online: '已同步', offline: '离线 · 使用上次同步', missing: '找不到本机 CLI',
@@ -38,11 +35,6 @@ const time = (seconds) => seconds ? new Date(seconds*1000).toLocaleString('zh-CN
 }).replaceAll('/','-') : '—'
 const pct = (n) => n == null ? '—' : n > 0 && n < 1 ? '<1%' : Math.round(n) + '%'
 const metric = (stat, identified) => identified && (prefs.agent !== 'agy' || stat?.rows) ? short(stat?.tokens) : '—'
-const badge = (key) => {
-  const a = agents.find(([id]) => id === key)
-  return '<span class="logo ' + a[0] + '" aria-hidden="true">' + a[2] + '</span>'
-}
-
 let prefs = {theme:'dark',agent:'codex',group:0,pinned:true,syncHours:3,syncOnStart:true}
 let view = {}
 let flags = {busy:false,autostart:false}
@@ -57,29 +49,16 @@ let lastAgyLogin
 let error = ''
 let serial = 0
 let changing = false
-let docked = false
+let current = {}
 let startupSaving = false
 
 function preferredBucket() { return view.buckets?.[prefs.group] ?? view.buckets?.[0] }
-function remaining() {
-  const q = preferredBucket()
-  return q?.weekly?.remaining ?? q?.short?.remaining
-}
-function ball() {
-  const n = remaining()
-  const label = n == null ? (states[view.state] ?? '等待同步') : '剩余 ' + pct(n)
-  return '<button data-action="toggle" class="orb" style="--arc:'+ (n??0)*3.6 +
-    'deg" title="'+safe(docked?'恢复悬浮球':label+(view.quotaAt?' · '+time(view.quotaAt):''))+
-    '" aria-label="'+safe(docked?'恢复悬浮球':label+'，展开或收起用量面板')+
-    '">'+glass+'<span class="orb-label-clip"><span class="orb-readout"><span class="orb-ring"></span><strong>'+safe(pct(n))+'</strong></span></span></button>'
-}
-
 function control(action, label, text, state) {
   return '<button type="button" data-action="'+action+'" class="control" title="'+safe(label)+'" aria-label="'+safe(label)+'"'+
     (state === undefined ? '' : ' aria-pressed="'+state+'"')+'>'+text+'</button>'
 }
 function quotaRow(label, q) {
-  const n = q?.remaining
+  const n = q?.disabled ? null : q?.remaining
   return '<div class="window-quota"><div class="quota-meta"><span>'+label+'</span><small class="reset">'+
     (q?.disabled ? '停用' : '重置 '+time(q?.resetsAt))+'</small></div><strong>'+(q?.disabled?'—':safe(pct(n)))+
     '</strong><div class="track" role="meter" aria-label="'+label+'" aria-valuemin="0" aria-valuemax="100"'+
@@ -172,10 +151,10 @@ function historyPreview() {
     ['今天',metric(view.today,view.identity)],['30 天',metric(view.last30,view.identity)],['累计',metric(view.total,view.identity)],
   ])+'<div class="bars" role="img" aria-label="最近 21 天用量">'+points.map(p=>'<i style="--size:'+Math.max(4,p.n/max*100)+'%" title="'+safe(activityLabel(p))+'"></i>').join('')+'</div></div></section>'
 }
-function accountLabel(account) {
+function accountLabel(account,agent=prefs.agent) {
   if (!account) return ''
   const label = account.alias || account.label || account.key
-  return prefs.agent==='agy' && account.plan ? label+' · '+account.plan : label
+  return agent==='agy' && account.plan ? label+' · '+account.plan : label
 }
 function membershipCard() {
   const identity = view.identity
@@ -187,7 +166,7 @@ function membershipCard() {
   const short = quota?.short?.disabled ? null : quota?.short?.resetsAt
   const reset = weekly || short
   const expiry = identity?.planExpiresOn
-  const dateLabel = expiry ? '套餐到期' : weekly ? '周额度重置' : short ? '5 小时额度重置' : '到期 / 重置'
+  const dateLabel = expiry ? '套餐到期' : weekly ? '周额度重置' : short ? '短期额度重置' : '到期 / 重置'
   const date = expiry || (reset ? new Date(reset * 1000).toISOString() : null)
   const dateValue = date ? '<time datetime="'+safe(date)+'">'+safe(expiry || time(reset))+'</time>' : '—'
 
@@ -201,29 +180,17 @@ function membershipCard() {
     (view.historical?'<p class="hint cached-quota">历史额度 · '+(view.quotaAt?'上次同步 '+safe(quotaSample()):'暂无同步记录')+'</p>':'')+
     (prefs.agent==='agy'?'<p class="hint">选择要查看的账号。要跟随新的登录，先在反重力 CLI 换号，再点「立即同步」。</p>':'')+'</section>'
 }
-function accountPicker() {
-  if (prefs.agent==='claude') return ''
-  const selected = view.historical ? view.identity?.key : ''
-  const accounts = view.accounts??[]
-  const current = accounts.find(account=>account.key===view.currentAccount)
-  const history = accounts.filter(account=>account.key!==view.currentAccount)
-  return '<label class="account-picker"><span>查看账号</span><select id="account-picker">'+
-    '<option value=""'+(!selected?' selected':'')+'>'+safe(
-      prefs.agent==='agy' && current ? '当前 · '+accountLabel(current) : view.currentAccount?'当前登录账号':'当前登录账号 · 待确认')+'</option>'+
-    history.map(account=>'<option value="'+safe(account.key)+'"'+(account.key===selected?' selected':'')+'>'+
-      safe(accountLabel(account))+'</option>').join('')+'</select></label>'
-}
 function overview() {
-  if (prefs.agent === 'claude') return '<section class="glass empty"><h2>Claude Code</h2><p>预留接入位置</p></section>'
+  if (prefs.agent === 'claude') return '<section class="glass empty"><h2>Claude Code</h2><p>未登录 · 暂无额度数据</p></section>'
   const provider = agents.find(a=>a[0]===prefs.agent)
   const quota = preferredBucket()
   const id = view.identity
   const agy = prefs.agent === 'agy'
   const groups = view.buckets?.length>1
-    ? '<label class="model-picker"><span>额度组</span><select id="group">'+view.buckets.map((g,i)=>'<option value="'+i+'" '+(i===prefs.group?'selected':'')+'>'+safe(g.name)+'</option>').join('')+'</select></label>' : ''
+    ? picker('group', '额度组', view.buckets.map((g,i)=>[String(i),g.name]),String(prefs.group)) : ''
   return '<section class="glass account"><div class="account-head"><h2>'+badge(provider[0])+safe(provider[1])+'</h2>'+groups+
     '</div><div class="quota-grid">'+
-    quotaRow('5 小时剩余',quota?.short)+quotaRow('周剩余',quota?.weekly)+'</div>'+stats([
+    quotaRow('短期剩余',quota?.short)+quotaRow('周期剩余',quota?.weekly)+'</div>'+stats([
       ['今天 Token',metric(view.today,id),full(view.today?.tokens)+' · 本机已归属记录'],
       ['30 天 Token',metric(view.last30,id),full(view.last30?.tokens)+' · 本机已归属记录'],
       ['累计 Token',metric(view.total,id),full(view.total?.tokens)+' · 本机已归属记录'],
@@ -243,9 +210,8 @@ function history() {
   const other = view.official?.other
   const otherRow = historyRange === 'unassigned' || !(other>0) ? '' : '<tr class="other"><td>'+time(view.official.at)+
     '</td><td>—</td><td>其他设备（累计差额）</td><td class="num">'+full(other)+'</td><td class="num">—</td></tr>'
-  return '<section class="glass list"><div class="section-title"><h2>消耗历史</h2><label><span class="sr-only">历史范围</span><select id="history-range">'+
-    [['30','最近 30 天'],['7','最近 7 天'],['all','全部日期'],['unassigned','未归属记录']].map(([value,label])=>'<option value="'+value+'" '+
-      (historyRange===value?'selected':'')+'>'+label+'</option>').join('')+'</select></label></div>'+
+  return '<section class="glass list"><div class="section-title"><h2>消耗历史</h2>'+
+    picker('history-range','历史范围',[['30','最近 30 天'],['7','最近 7 天'],['all','全部日期'],['unassigned','未归属记录']],historyRange)+'</div>'+
     (view.unassigned?.rows?' <p class="hint">未归属记录 '+full(view.unassigned.rows)+' 条 · '+full(view.unassigned.tokens)+' Token</p>':'')+
     (agy?recordedCoverage()+'<p class="hint">'+agyCostExplanation+'</p>':'')+
     '<div class="table-wrap"><table><thead><tr><th>时间</th><th>模型</th><th>来源</th><th class="num">Token</th><th class="num">成本估算</th></tr></thead>'+
@@ -283,10 +249,9 @@ function sync() {
   ]
   return '<section class="glass sync"><div class="section-title"><h2>同步设置</h2><button data-action="sync" '+(flags.busy?'disabled':'')+
     '>'+(flags.busy?'同步中…':'立即同步')+'</button></div>'+
-    '<div class="setup sync-schedule"><label for="sync-hours">同步间隔</label><select id="sync-hours">'+
-    [[1,'1 小时'],[3,'3 小时'],[6,'6 小时'],[12,'12 小时'],[24,'每天一次']].map(([value,label])=>
-      '<option value="'+value+'"'+(prefs.syncHours===value?' selected':'')+'>'+label+'</option>').join('')+
-    '</select><label class="switch"><input type="checkbox" role="switch" id="sync-on-start" '+(prefs.syncOnStart?'checked':'')+
+    '<div class="setup sync-schedule">'+
+    picker('sync-hours','同步间隔',[['1','1 小时'],['3','3 小时'],['6','6 小时'],['12','12 小时'],['24','每天一次']],String(prefs.syncHours))+
+    '<label class="switch"><input type="checkbox" role="switch" id="sync-on-start" '+(prefs.syncOnStart?'checked':'')+
     '><span>启动时同步</span></label></div>'+
     '<label class="setup startup-setting" for="startup"><span>开机启动</span><input type="checkbox" role="switch" id="startup" '+
     (flags.autostart?'checked ':'')+(startupSaving?'disabled':'')+'></label>'+
@@ -301,211 +266,264 @@ function body() {
   if (prefs.agent === 'claude') return overview()
   return ({quota:overview,history,projects})[tab]()
 }
-function render() {
-  const previous = document.querySelector('.body')
-  const scroll = previous?.scrollTop??0
-  const tableScroll = document.querySelector('.table-wrap')?.scrollTop??0
-  const focused = document.activeElement
-  const id = focused?.id
-  const action = focused?.getAttribute('data-action')
-  const selectedTab = focused?.getAttribute('data-tab')
-  const isText = id === 'project-search' || id === 'folder-path'
-  const textPosition = isText ? [focused.selectionStart,focused.selectionEnd] : null
-  document.documentElement.dataset.theme=prefs.theme
-  document.documentElement.dataset.window=panel?'panel':'ball'
-  if (!panel) {
-    const currentOrb = container.querySelector('.orb')
-    if (currentOrb) {
-      currentOrb.style.setProperty('--arc', ((remaining()??0)*3.6)+'deg')
-      currentOrb.querySelector('strong').textContent=pct(remaining())
-      const label=docked?'恢复悬浮球':remaining()==null?(states[view.state]??'等待同步'):'剩余 '+pct(remaining())
-      currentOrb.title=label+(!docked&&view.quotaAt?' · '+time(view.quotaAt):'')
-      currentOrb.setAttribute('aria-label',docked?label:label+'，展开或收起用量面板')
-    } else {
-      container.innerHTML=ball()
-    }
-    return
-  }
-  container.innerHTML='<main class="panel"><header class="titlebar"><h1><span class="title-ring" aria-hidden="true"></span>用量面板</h1>'+
-    '<div class="controls">'+control('theme',prefs.theme==='dark'?'切换浅色主题':'切换深色主题','<span class="sun">☼</span><span class="moon">☾</span>')+
-    '<button type="button" class="pill sync-control" data-action="sync" '+(flags.busy?'disabled':'')+'>'+
-      (flags.busy?'同步中…':'立即同步')+'</button>'+
-    control('pin',prefs.pinned?'已置顶，点击取消':'未置顶，点击置顶',
-      '<span class="pin" aria-hidden="true"></span><span class="pin-slash" aria-hidden="true"></span>',prefs.pinned)+
-    control('toggle','收起面板','<span class="close-icon" aria-hidden="true">×</span>')+
-    '</div></header><div class="agents" role="group" aria-label="选择 Agent">'+agents.map(([key,label])=>
-      '<button data-agent="'+key+'" aria-pressed="'+(prefs.agent===key)+'">'+badge(key)+'<span>'+label+'</span></button>').join('')+
-    '</div><nav aria-label="面板导航">'+tabs.map(([key,label])=>'<button data-tab="'+key+'" '+(key===tab?'aria-current="page"':'')+'>'+label+'</button>').join('')+
-    '</nav><div class="body">'+membershipCard()+weeklySummary()+body()+'</div><footer><span>额度更新于 '+safe(quotaSample())+
-    '</span><span role="status">'+safe(error||(flags.busy?'同步中…':states[view.state]??'等待同步'))+'</span></footer></main>'
-  document.querySelector('.body').scrollTop=scroll
-  const wrap=document.querySelector('.table-wrap')
-  if(wrap) wrap.scrollTop=tableScroll
-  const target = id ? document.getElementById(id) : action ? container.querySelector('[data-action="'+action+'"]') :
-    selectedTab ? container.querySelector('nav [data-tab="'+selectedTab+'"]') : null
-  target?.focus({preventScroll:true})
-  if (isText&&textPosition?.[0]!=null) target?.setSelectionRange?.(...textPosition)
+
+const icons={
+  dark:'M20 14A8.6 8.6 0 0 1 10 4a8.5 8.5 0 1 0 10 10Z',
+  light:'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4L19 5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
+  pin:'M7 3h10l-1 3v5l3 4H5l3-4V6zM12 15v7',
+  close:'M6 6l12 12M6 18L18 6',
+  collapse:'M6 15l6-6 6 6',
+  down:'M6 10l6 6 6-6',
+  sync:'M20 10a8 8 0 0 0-14-3L4 10m0-6v6h6m-6 4a8 8 0 0 0 14 3l2-3m0 6v-6h-6',
 }
+const icon=name=>'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="'+icons[name]+'"/></svg>'
+function countdown(reset) {
+  const seconds=reset-Date.now()/1000
+  if(!(seconds>0)) return '—'
+  const m=Math.ceil(seconds/60), h=Math.floor(m/60)
+  if(h>=24) return Math.floor(h/24)+' 天 '+h%24+' 小时后'
+  return (h?h+' 小时 ':'')+m%60+' 分后'
+}
+function ring(key,q,orb=false) {
+  const n=q?.disabled?null:q?.remaining
+  const value=Number.isFinite(n)?Math.min(100,Math.max(0,n)):null
+  const arc=(length,cls)=>'<circle class="'+cls+'" cx="40" cy="40" r="36" pathLength="100" stroke-dasharray="'+length+' 100"/>'
+  return '<span class="meter '+key+'"><svg viewBox="0 0 80 80" aria-hidden="true">'+
+    arc(100,'rail')+(value===null?'':arc(value,'progress')+(value<20?arc(Math.max(1.8,Math.min(4,value)),'low') :''))+
+    '</svg>'+(orb?'<strong>'+safe(pct(value))+'</strong>':badge(key))+'</span>'+
+    (orb?'':'<strong>'+safe(pct(value))+'</strong><small data-reset="'+(value===null?0:q.resetsAt||0)+'">'+(value===null?'—':countdown(q.resetsAt))+'</small>')
+}
+function renderMeters(){
+  const bucket=key=>{
+    const data=current[key]
+    if(!data?.identity || key==='claude') return null
+    return data.buckets?.[key===prefs.agent?prefs.group:0]??data.buckets?.[0]
+  }
+  const q=bucket(prefs.agent)
+  const orb=container.querySelector('.orb')
+  orb.innerHTML=ring(prefs.agent,q?.weekly?.remaining==null?q?.short:q.weekly,true)
+  orb.setAttribute('aria-label',surface.level<0?'恢复悬浮球':'展开胶囊')
+  const strip=container.querySelector('.strip')
+  strip.innerHTML=agents.map(([key,name])=>'<button class="pair" data-agent="'+key+'" aria-label="'+name+'" aria-pressed="'+(key===prefs.agent)+'">'+
+    ['short','weekly'].map(kind=>'<span class="slot">'+ring(key,bucket(key)?.[kind])+'</span>').join('')+'</button>').join('')
+}
+setInterval(()=>{
+  for(const item of container.querySelectorAll('[data-reset]')) item.textContent=countdown(Number(item.dataset.reset))
+},15000)
+
+const lists=new Map()
+function picker(id,label,items,value) {
+  lists.set(id,{label,items,value})
+  const selected=items.find(([k])=>k===value)??items[0]
+  return '<div class="select"><span>'+label+'</span><button class="select-trigger" aria-haspopup="listbox" aria-expanded="false" id="'+id+'" data-picker="'+id+'"><span>'+
+    safe(selected[1])+'</span>'+icon('down')+'</button></div>'
+}
+function accountPicker(agent=prefs.agent) {
+  if(agent==='claude') return ''
+  const detail=agent===prefs.agent?view:current[agent]
+  const accounts=detail?.accounts??[]
+  const id=detail?.currentAccount
+  const logged=accounts.find(a=>a.key===id)??current[agent]?.identity
+  const selected=detail?.historical?detail.identity.key:''
+  return picker('account-picker','查看账号',[
+    ['',logged?(agent==='agy'?'当前 · '+accountLabel(logged,agent):'当前登录账号'):'当前登录账号 · 待确认'],
+    ...accounts.filter(a=>a.key!==id).map(a=>[a.key,accountLabel(a,agent)])
+  ],selected)
+}
+let activePicker,skipBlank=false
+function closePicker() {
+  if(!activePicker) return
+  document.getElementById(activePicker)?.setAttribute('aria-expanded','false')
+  activePicker=null
+  menu.hidden=true
+  menu.replaceChildren()
+}
+function openPicker(button) {
+  if(activePicker===button.id){closePicker();return}
+  closePicker()
+  activePicker=button.id
+  button.setAttribute('aria-expanded','true')
+  const {items,label,value}=lists.get(activePicker)
+  menu.setAttribute('aria-label',label)
+  menu.innerHTML=items.map(([key,text])=>'<button role="option" aria-selected="'+(key===value)+'" data-value="'+safe(key)+'">'+safe(text)+'</button>').join('')
+  menu.hidden=false
+  const r=button.getBoundingClientRect()
+  menu.style.minWidth=Math.max(160,r.width)+'px'
+  menu.style.left=Math.max(12,Math.min(innerWidth-12,r.right)-menu.offsetWidth)+'px'
+  menu.style.top=(r.bottom+menu.offsetHeight+14<innerHeight?r.bottom+6:Math.max(12,r.top-menu.offsetHeight-6))+'px'
+  menu.querySelector('[aria-selected=true]')?.focus({preventScroll:true})
+}
+function render() {
+  // Keep both the menu and its anchor intact during live updates.
+  if(activePicker || gesture) return
+  document.documentElement.dataset.theme=prefs.theme
+  renderMeters()
+  if(!panel()) return
+  const previous=container.querySelector('.body')
+  const scroll=previous?.scrollTop??0, tableScroll=container.querySelector('.table-wrap')?.scrollTop??0
+  const focused=document.activeElement
+  const textPosition=focused instanceof HTMLInputElement?[focused.selectionStart,focused.selectionEnd]:null
+  const dark=prefs.theme==='dark'
+  const main=container.querySelector('.panel')
+  main.innerHTML='<header class="titlebar"><h1><span class="title-ring"></span>用量面板</h1><div class="controls">'+
+    control('theme',dark?'切换浅色主题':'切换深色主题',icon(dark?'light':'dark'))+
+    '<button data-action="sync" '+(flags.busy?'disabled':'')+'>'+icon('sync')+(flags.busy?'同步中…':'立即同步')+'</button>'+
+    control('pin',prefs.pinned?'取消置顶':'置顶',icon('pin')+(prefs.pinned?'已置顶':'置顶'),prefs.pinned)+
+    control('collapse','收起为胶囊',icon('collapse'))+control('close','收起到圆球',icon('close'))+
+    '</div></header><div class="inset"></div><nav aria-label="面板导航">'+
+    tabs.map(([key,label])=>'<button data-tab="'+key+'" '+(tab===key?'aria-current="page"':'')+'>'+label+'</button>').join('')+
+    '<span class="provider">'+badge(prefs.agent)+agents.find(a=>a[0]===prefs.agent)[1]+'</span></nav>'+
+    '<div class="body">'+membershipCard()+weeklySummary()+body()+'</div><footer><span>额度更新于 '+safe(quotaSample())+
+    '</span><span role="status">'+safe(error||(flags.busy?'同步中…':states[view.state]??'等待同步'))+'</span></footer>'
+  main.querySelector('.body').scrollTop=scroll
+  const wrap=main.querySelector('.table-wrap')
+  if(wrap)wrap.scrollTop=tableScroll
+  const target=focused.id&&document.getElementById(focused.id)
+  if(target) {
+    target.focus({preventScroll:true})
+    if(textPosition?.[0]!=null)target.setSelectionRange(...textPosition)
+  }
+}
+
 async function load() {
-  if (!native || changing) return
-  const current=++serial
+  if(!native||changing) return
+  const request=++serial, fullView=panel()
+  const fetchData=account=>invoke('dashboard',{account,detailed:fullView})
   try {
-    let result=await invoke('dashboard', panel ? {account:selectedAccounts.get(prefs.agent)??null} : {})
-    if (current!==serial || changing) return
-    if (panel && result.settings.agent==='agy' && result.view.currentAccount) {
-      const next = result.view.currentAccount
-      const switched = lastAgyLogin && lastAgyLogin !== next
-      lastAgyLogin = next
-      if (switched && selectedAccounts.get('agy')) {
-        selectedAccounts.delete('agy')
-        result=await invoke('dashboard', {account:null})
-        if (current!==serial || changing) return
-      }
+    let result=await fetchData(selectedAccounts.get(prefs.agent)??null)
+    if(request!==serial||changing)return
+    const next=result.current[1].currentAccount
+    if(next&&lastAgyLogin&&next!==lastAgyLogin&&selectedAccounts.delete('agy')&&result.settings.agent==='agy'){
+      result=await fetchData(null)
+      if(request!==serial||changing)return
     }
+    if(next)lastAgyLogin=next
     prefs=result.settings
-    view=result.view
-    if(startupSaving) result.autostart=flags.autostart
+    current=Object.fromEntries(agents.map(([key],i)=>[key,result.current[i]]))
+    if(fullView) {view=result.view}
+    if(startupSaving)result.autostart=flags.autostart
     flags=result
     error=''
-    render()
-  } catch (e) {
-    error='读取用量记录失败'
-    if (panel) render()
-  }
-}
-async function update(updatePrefs) {
-  changing=true
-  serial+=1
-  const agentChanged = updatePrefs.agent && updatePrefs.agent !== prefs.agent
-  if (agentChanged) view = {}
-  prefs={...prefs,...updatePrefs}
+  }catch(e){error='读取用量记录失败';console.error(e)}
   render()
-  if (agentChanged && panel) document.querySelector('.body').scrollTop=0
-  try { if(native) await invoke('preferences',{theme:prefs.theme, agent:prefs.agent, group:prefs.group, pinned:prefs.pinned}) }
-  catch { error='保存设置失败' }
-  finally { changing=false }
+}
+async function update(change) {
+  if(changing)return
+  changing=true
+  serial++
+  if(change.agent && change.agent!==prefs.agent){view={}}
+  prefs={...prefs,...change}
+  render()
+  try {if(native)await invoke('preferences',{theme:prefs.theme,agent:prefs.agent,group:prefs.group,pinned:prefs.pinned})}
+  catch {error='保存设置失败'}
+  finally {changing=false}
   await load()
 }
-let panelAnimation
-let panelSequence=0
-async function animatePanel({ sequence, open, origin }) {
-  if (sequence <= panelSequence) return
-  panelSequence=sequence
 
-  const style=getComputedStyle(container)
-  const opacity=Number(style.opacity)
-  const transform=style.transform
-  panelAnimation?.cancel()
-  container.style.transformOrigin=origin.map((value) => `${value*100}%`).join(' ')
-  const rest={opacity:1, transform:'none'}
-  const tucked={opacity:0, transform:'scale(.94)'}
-  const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)').matches
-  const destination=open ? rest : tucked
-  const duration=reducedMotion ? 0 : Math.round((open ? 190 : 150)*Math.abs(destination.opacity-opacity))
-  const animation=container.animate([
-    opacity===0 ? tucked : {opacity, transform},
-    destination,
-  ], {duration, easing:open?'cubic-bezier(.18,.76,.25,1)':'cubic-bezier(.4,0,.85,.55)', fill:'both'})
-  panelAnimation=animation
 
-  const measurement=window.usageBallVerifyMotion ? {durationMs:duration, elapsedMs:0, frames:[]} : null
-  const started=performance.now()
-  let frameRequest
-  const sample=()=>{
-    const current=getComputedStyle(container)
-    const scale=current.transform==='none' ? 1 : new DOMMatrixReadOnly(current.transform).a
-    measurement.frames.push([Number(current.opacity), scale])
+let gesture=null, dragged=false
+const surface=mount(container,level=>{
+  if(native)void invoke('stage',{level:Math.max(0,level),docked:level<0})
+})
+const menu=container.querySelector('.picker')
+function go(level) {
+  closePicker()
+  if(level===surface.level)return
+  surface.go(level)
+  if(level===2) {
+    render()
+    void load()
   }
-  const sampleFrame=()=>{
-    sample()
-    frameRequest=requestAnimationFrame(sampleFrame)
-  }
-  if (measurement) sampleFrame()
-  try { await animation.finished }
-  catch { return }
-  finally { if (measurement) cancelAnimationFrame(frameRequest) }
-  if (sequence!==panelSequence) return
-  if (measurement) {
-    sample()
-    measurement.elapsedMs=performance.now()-started
-  }
-  await invoke('panel_motion_finished', {sequence, measurement})
 }
-
-async function toggle() { if(native) await invoke('toggle_panel') }
-container.addEventListener('click', async (ev)=>{
-  const button=ev.target.closest('button')
-  if (!button) return
-  if (button.dataset.agent) {
-    projectFilter=''
-    folderInput=''
-    folderStatus=''
+const scrollTop=()=> {const body=container.querySelector('.body');if(body)body.scrollTop=0}
+async function schedule(hours=prefs.syncHours,onStart=prefs.syncOnStart) {
+  try {
+    if(native)await invoke('sync_settings',{hours,onStart})
+    await load()
+  }catch{error='保存同步设置失败';render()}
+}
+async function choose(id,value) {
+  closePicker()
+  if(id==='group')await update({group:Number(value)})
+  if(id==='account-picker'){
+    selectedAccounts.set(prefs.agent,value)
     historyRange='30'
-    await update({agent:button.dataset.agent,group:0})
+    await load()
+    scrollTop()
   }
-  if(button.dataset.tab) {
-    tab=button.dataset.tab
-    render()
-    document.querySelector('.body').scrollTop=0
+  if(id==='history-range'){historyRange=value;render()}
+  if(id==='sync-hours')await schedule(Number(value))
+}
+window.addEventListener('pointerdown',ev=>{
+  skipBlank=false
+  if(activePicker&&!ev.target.closest('.picker,[data-picker]')) {
+    skipBlank=!ev.target.closest('button,input')
+    closePicker()
+    ev.stopPropagation()
+    if(skipBlank)ev.preventDefault()
   }
-  if (button.dataset.activity) {
-    activityRange=button.dataset.activity
-    render()
+},true)
+window.addEventListener('keydown',ev=>{
+  if(activePicker) {
+    if(ev.key==='Escape'||ev.key==='Tab') {closePicker();return}
+    if(['ArrowDown','ArrowUp'].includes(ev.key)) {
+      ev.preventDefault()
+      const items=Array.from(menu.children)
+      items[(items.indexOf(document.activeElement)+(ev.key==='ArrowDown'?1:-1)+items.length)%items.length].focus()
+    }
+  }else if(ev.key==='Escape'&&surface.level>0)go(surface.level-1)
+})
+container.addEventListener('click',async ev=>{
+  if(skipBlank){skipBlank=false;if(!ev.target.closest('button'))return}
+  if(dragged&&ev.detail)return
+  const button=ev.target.closest('button')
+  if(!button) {
+    if(ev.target.closest('.strip')&&surface.level===1)go(0)
+    else if(panel()&&ev.target.matches('.panel,.body,nav,footer,.titlebar,.inset'))go(1)
+    return
   }
-  switch(button.dataset.action) {
-    case 'toggle':
-      if (panel || !dragged || ev.detail===0) await toggle()
-      break
-    case 'theme':
-      await update({theme:prefs.theme==='dark'?'light':'dark'})
-      break
-    case 'pin':
-      await update({pinned:!prefs.pinned})
-      break
+  const d=button.dataset
+  if(d.picker){openPicker(button);return}
+  if(d.value!==undefined){await choose(activePicker,d.value);return}
+  if(d.agent){
+    if(!panel()){go(2);return}
+    if(prefs.agent===d.agent)return
+    projectFilter=folderInput=folderStatus=''
+    historyRange='30'
+    await update({agent:d.agent,group:0})
+    scrollTop()
+  }
+  if(d.tab){tab=d.tab;render();scrollTop()}
+  if(d.activity){activityRange=d.activity;render()}
+  switch(d.action) {
+    case 'expand':go(surface.level<0?0:1);break
+    case 'collapse':go(1);break
+    case 'close':go(0);break
+    case 'theme':await update({theme:prefs.theme==='dark'?'light':'dark'});break
+    case 'pin':await update({pinned:!prefs.pinned});break
     case 'sync':
       if(native) {
         try {
-          if (prefs.agent==='agy') selectedAccounts.delete('agy')
+          if(prefs.agent==='agy')selectedAccounts.delete('agy')
           await invoke('refresh_quota')
           await load()
-        }
-        catch { error='发起同步失败'; render() }
+        } catch {error='发起同步失败';render()}
       }
       break
   }
 })
-container.addEventListener('change', async (ev)=>{
+container.addEventListener('change',async ev=>{
   const el=ev.target
-  if(el.id==='group') await update({group:Number(el.value)})
-  if(el.id==='account-picker') {
-    selectedAccounts.set(prefs.agent,el.value)
-    historyRange='30'
-    await load()
-    document.querySelector('.body').scrollTop=0
-  }
-  if(el.id==='history-range') {historyRange=el.value;render()}
-  if((el.id==='sync-hours'||el.id==='sync-on-start')&&native) {
-    const hours=Number(document.querySelector('#sync-hours').value)
-    const onStart=document.querySelector('#sync-on-start').checked
-    try {
-      await invoke('sync_settings',{hours,onStart})
-      await load()
-    } catch { error='保存同步设置失败'; render() }
-  }
+  if(el.id==='sync-on-start')await schedule(prefs.syncHours,el.checked)
   if(el.id==='startup'&&native) {
     startupSaving=true
     el.disabled=true
-    try {
-      flags.autostart=await invoke('startup',{enabled:el.checked})
-      error=''
-    } catch { error='无法更改开机启动设置' }
-    finally {
-      startupSaving=false
-      serial+=1
-      render()
-    }
+    try {flags.autostart=await invoke('startup',{enabled:el.checked});error=''}
+    catch{error='无法更改开机启动设置'}
+    finally {startupSaving=false;serial++;render()}
   }
 })
+
 container.addEventListener('submit', async (ev)=>{
   if (ev.target.id !== 'folder-form') return
   ev.preventDefault()
@@ -528,87 +546,58 @@ container.addEventListener('input',(ev)=>{
   }
   if (ev.target.id==='folder-path') folderInput=ev.target.value
 })
-window.addEventListener('keydown',(ev)=>{
-  if(panel&&ev.key==='Escape') {ev.preventDefault();void toggle()}
-})
 
-let pointer
-let dragged=false
-let dragRequest=Promise.resolve()
-function queueDrag(phase, grab) {
-  dragRequest=dragRequest.then(()=>invoke('drag_windows',{phase, grab}))
-    .catch(error=>console.error('Window drag failed', error))
-  return dragRequest
-}
-function moveDrag(gesture) {
-  if (gesture.moving) {
-    gesture.pending=true
-    return
-  }
-  gesture.moving=true
-  gesture.pending=false
-  void queueDrag('move').then(()=>{
-    gesture.moving=false
-    if (pointer===gesture && gesture.pending) moveDrag(gesture)
-  })
-}
-container.addEventListener('pointerdown',(ev)=>{
-  if (ev.button!==0 || !ev.isPrimary) return
+container.addEventListener('pointerdown',ev=>{
   dragged=false
-  const handle=ev.target.closest(panel?'.titlebar h1':'.orb')
-  if (!native || docked || !handle || ev.pointerType!=='mouse') return
-  pointer={id:ev.pointerId,x:ev.clientX,y:ev.clientY,scale:window.devicePixelRatio}
-  // The panel can re-render during a gesture. The container survives those updates.
-  const capture=panel ? container : handle
-  capture.setPointerCapture(ev.pointerId)
+  gesture=null
+  if(!native||ev.button!==0||surface.level<0||activePicker||!container.hasAttribute('data-rest'))return
+  if(!ev.target.closest('.orb,.strip,.titlebar')||ev.target.closest('.controls'))return
+  gesture={id:ev.pointerId,x:ev.clientX,y:ev.clientY}
 })
-window.addEventListener('pointermove',(ev)=>{
-  if (pointer?.id!==ev.pointerId || !(ev.buttons&1)) return
-  if (!dragged) {
-    if (Math.hypot(ev.clientX-pointer.x,ev.clientY-pointer.y)*pointer.scale<5) return
-    dragged=true
-    void queueDrag('start',[pointer.x,pointer.y].map(value=>Math.round(value*pointer.scale)))
-    return
+window.addEventListener('pointermove',ev=>{
+  if(!gesture||gesture.id!==ev.pointerId||!(ev.buttons&1))return
+  if(Math.hypot(ev.clientX-gesture.x,ev.clientY-gesture.y)*devicePixelRatio<4)return
+  gesture=null
+  dragged=true
+  void getCurrentWindow().startDragging().catch(console.error)
+})
+for(const type of ['pointerup','pointercancel','blur'])window.addEventListener(type,()=>{gesture=null})
+window.addEventListener('contextmenu',ev=>{
+  ev.preventDefault()
+  closePicker()
+  if(native)void invoke('ball_menu')
+})
+function action(name) {
+  if(name==='show')go(panel()?0:2)
+  if(name==='restore'&&surface.level<0)go(0)
+  if(name==='close')go(0)
+  if(name==='sync-settings'){
+    closePicker()
+    tab='sync'
+    go(2)
+    render()
+    scrollTop()
   }
-  moveDrag(pointer)
-})
-function finishDrag(ev) {
-  if (pointer?.id!==ev.pointerId) return
-  pointer=null
-  if (dragged) void queueDrag(ev.type==='pointerup'?'finish':'cancel')
 }
-window.addEventListener('pointerup',finishDrag)
-window.addEventListener('pointercancel',finishDrag)
-window.addEventListener('lostpointercapture',finishDrag)
-if(native&&!panel) {
-  window.addEventListener('contextmenu',(ev)=>{
-    ev.preventDefault()
-    void invoke('ball_menu')
-  })
-}
+if(native) {
+  await listen('surface-action',({payload})=>action(payload))
+  await listen('surface-layout',({payload})=>surface.place(payload))
+  await listen('usage-changed',load)
+  surface.place(await invoke('layout'))
+} else surface.place({x:0,y:0})
+surface.go(0)
 render()
 if(native) {
-  await listen('usage-changed',load)
-  if(panel) {
-    await listen('panel-motion',({payload})=>{ void animatePanel(payload) }, {
-      target:{kind:'WebviewWindow',label:'panel'},
-    })
-    await listen('open-sync-settings',()=>{
-      tab='sync'
-      render()
-      document.querySelector('.body').scrollTop=0
-    }, {target:{kind:'WebviewWindow',label:'panel'}})
-    void animatePanel(await invoke('panel_motion_state'))
-  } else {
-    await listen('ball-dock',async({payload:{side,hidden,generation}})=>{
-      docked=hidden
-      render()
-      try {
-        await moveOrb(container.querySelector('.orb'),side,hidden)
-        await invoke('ball_dock_finished',{generation})
-      } catch { /* A new motion cancels the previous one. */ }
-    }, {target:{kind:'WebviewWindow',label:'ball'}})
-  }
   await load()
-  await invoke('web_ready', {domReady: Boolean(document.querySelector(panel ? 'main.panel nav' : 'button.orb'))})
+  await invoke('web_ready')
+  if(window.usageBallVerifyMotion) {
+    const steps=[1,2,1,0]
+    let ok=true
+    for(const step of steps) {
+      go(step)
+      await new Promise(resolve=>setTimeout(resolve,500))
+      ok&&=container.dataset.rest===String(step)
+    }
+    await invoke('web_ready',{verified:ok})
+  }
 }

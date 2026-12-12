@@ -25,7 +25,7 @@ void (async () => {
         const weekly = group?.weekly.disabled ? null : group?.weekly.resetsAt;
         const short = group?.short.disabled ? null : group?.short.resetsAt;
         const dateLabel = identity?.planExpiresOn ? '套餐到期' : identity && weekly ? '周额度重置' :
-          identity && short ? '5 小时额度重置' : '到期 / 重置';
+          identity && short ? '短期额度重置' : '到期 / 重置';
         const instant = identity && (weekly || short) ? new Date((weekly || short) * 1000) : null;
         const date = identity?.planExpiresOn ?? instant?.toISOString() ?? null;
         const time = instant?.toLocaleString('zh-CN', {

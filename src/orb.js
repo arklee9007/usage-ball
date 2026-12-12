@@ -1,102 +1,105 @@
-// The contour is drawn for the left edge. Every pose has the same cubic
-// segments so the browser can interpolate the silhouette.
-const circle = [
-  [10.2, 10.2], [16, 4.4, 24.1, .6, 33, .6], [50.9, .6, 65.4, 15.1, 65.4, 33],
-  [65.4, 50.9, 50.9, 65.4, 33, 65.4], [24.1, 65.4, 16, 61.6, 10.2, 55.8],
-  [4.1, 49.7, .6, 41.7, .6, 33], [.6, 24.3, 4.1, 16.3, 10.2, 10.2],
-]
-const stretch = [
-  [-3, 11], [9, 19, 16, 3, 27, 3], [45, 1, 58, 16, 58, 33],
-  [58, 50, 45, 65, 27, 63], [16, 63, 9, 47, -3, 55],
-  [-5, 55, -6, 44, -6, 33], [-6, 22, -5, 11, -3, 11],
-]
-const neck = [
-  [-3, 13], [4, 18, 9, 13, 16, 14], [28, 15, 36, 22, 36, 33],
-  [36, 44, 28, 51, 16, 52], [9, 53, 4, 48, -3, 53],
-  [-5, 53, -6, 43, -6, 33], [-6, 23, -5, 13, -3, 13],
-]
-const strip = [
-  [-3, 15], [1, 17, 3, 19, 5, 21], [8, 24, 9, 28, 9, 33],
-  [9, 38, 8, 42, 5, 45], [3, 47, 1, 49, -3, 51],
-  [-5, 50, -6, 41, -6, 33], [-6, 25, -5, 16, -3, 15],
-]
-const rebound = [
-  [11, 12], [17, 7, 25, 2, 34, 2], [52, 2, 65.4, 15.5, 65.4, 33],
-  [65.4, 50.5, 52, 64, 34, 64], [25, 64, 17, 59, 11, 54],
-  [5, 48, 2, 41, 2, 33], [2, 25, 5, 18, 11, 12],
-]
-const direction = {left:[-1,0],right:[1,0],top:[0,-1],bottom:[0,1]}
-const orient = {
-  left:(x,y)=>[x,y], right:(x,y)=>[66-x,y],
-  top:(x,y)=>[y,x], bottom:(x,y)=>[y,66-x],
+// A single scalable outline. Four quarter circles, straight edges and an
+// overlapping centre keep their curvature and one-pixel rim at every aspect ratio.
+const D = 128
+const clamp = n => Math.max(0, Math.min(1,n))
+const mix = (a,b,p) => a+(b-a)*p
+const corners = [[-1,-1],[1,-1],[1,1],[-1,1]]
+const translate = (x,y) => 'translate('+x+'px,'+y+'px)'
+function pose(el, transform, alpha=1) {
+  el.style.transform=transform
+  el.style.opacity=alpha
 }
-const path = (pose, side = 'left') => 'M'+pose.map((segment)=>{
-  const points=[]
-  for(let i=0;i<segment.length;i+=2) points.push(...orient[side](segment[i],segment[i+1]))
-  return points.map((point)=>Number(point.toFixed(2))).join(' ')
-}).join('C')+'Z'
-const roundPath = path(circle)
-
-export const glass = `<svg class="orb-glass" viewBox="0 0 66 66" aria-hidden="true">
-  <defs>
-    <radialGradient id="orb-base" cx="43%" cy="40%" r="65%">
-      <stop offset="25%" class="orb-center"/><stop offset="76%" class="orb-middle"/><stop offset="100%" class="orb-edge"/>
-    </radialGradient>
-    <radialGradient id="orb-shine" cx="29%" cy="5%" r="57%" gradientTransform="translate(0 .0175) scale(1 .65)">
-      <stop stop-color="#f3fbff" stop-opacity=".64"/><stop offset="52%" stop-color="#c0e8ff" stop-opacity=".2"/>
-      <stop offset="100%" stop-color="#c0e8ff" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="orb-reflection" cx="63%" cy="99%" r="53%" gradientTransform="translate(0 .2772) scale(1 .72)">
-      <stop stop-color="#70eeff" stop-opacity=".52"/><stop offset="100%" stop-color="#6cd7ff" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="orb-rim" x1="15%" y1="0%" x2="86%" y2="100%">
-      <stop stop-color="#edfaff" stop-opacity=".91"/><stop offset="44%" stop-color="#b9d9ff" stop-opacity=".3"/>
-      <stop offset="73%" stop-color="#a5baff" stop-opacity=".43"/><stop offset="100%" stop-color="#b9fdff" stop-opacity=".78"/>
-    </linearGradient>
-  </defs>
-  <path class="orb-contour" d="${roundPath}" fill="url(#orb-base)"/>
-  <path class="orb-contour" d="${roundPath}" fill="url(#orb-shine)"/>
-  <path class="orb-contour" d="${roundPath}" fill="url(#orb-reflection)"/>
-  <path class="orb-contour" d="${roundPath}" fill="none" stroke="url(#orb-rim)" stroke-width=".85"/>
-</svg>`
-
-const absorb = [[0,circle,0,1], [.35,stretch,7,.9], [.69,neck,27,0], [1,strip,30,0]]
-const release = [[0,strip,30,0], [.32,neck,23,0], [.66,stretch,6,.82], [.86,rebound,-.5,1], [1,circle,0,1]]
-let animation = []
-let lastSide
-
-export function moveOrb(orb, side, docked) {
-  const contours=Array.from(orb.querySelectorAll('.orb-contour'))
-  const clip=orb.querySelector('.orb-label-clip')
-  const readout=orb.querySelector('.orb-readout')
-  const [dx,dy]=direction[side]
-  const poses=docked?absorb:release
-  const pathValue=pose=>`path("${path(pose,side)}")`
-  const transform=travel=>`translate(${dx*travel}px,${dy*travel}px)`
-  const [,pose,travel,opacity]=poses.at(-1)
-  const fromPath=lastSide===side?getComputedStyle(contours[0]).d:pathValue(circle)
-  lastSide=side
-  const readoutStyle=getComputedStyle(readout)
-  const fromTransform=readoutStyle.transform
-  const fromOpacity=readoutStyle.opacity
-  animation.forEach(item=>item.cancel())
-  animation=[]
-  const finalPath=pathValue(pose)
-  for(const contour of contours) contour.style.d=finalPath
-  clip.style.clipPath=finalPath
-  readout.style.transform=transform(travel)
-  readout.style.opacity=opacity
-  if(matchMedia('(prefers-reduced-motion: reduce)').matches) return Promise.resolve()
-  const options={duration:docked?215:245,easing:docked?'cubic-bezier(.32,.06,.45,1)':'cubic-bezier(.21,.61,.4,1)'}
-  const paths=poses.map(([offset,shape])=>({offset,d:pathValue(shape)}))
-  const labels=poses.map(([offset,,distance,alpha])=>({offset,transform:transform(distance),opacity:alpha}))
-  paths[0].d=fromPath
-  labels[0].transform=fromTransform
-  labels[0].opacity=fromOpacity
-  animation=[
-    ...contours.map(contour=>contour.animate(paths,options)),
-    clip.animate(paths.map(({offset,d})=>({offset,clipPath:d})),options),
-    readout.animate(labels,options),
-  ]
-  return Promise.all(animation.map(item=>item.finished))
+export function mount(root, settled) {
+  root.innerHTML=`<svg class="skin" aria-hidden="true" width="100%" height="100%">
+    <g class="paint">
+      ${corners.map(()=>'<path d="M0 0V-1A1 1 0 0 1 1 0Z"/>').join('')}
+      <rect width="1" height="1"/><rect width="1" height="1"/>
+    </g>
+    <g class="rim" fill="none">
+      ${corners.map(()=>'<path vector-effect="non-scaling-stroke" d="M0 -1A1 1 0 0 1 1 0"/>').join('')}
+      ${corners.map(()=>'<path vector-effect="non-scaling-stroke" d="M0 0H1"/>').join('')}
+    </g>
+  </svg>
+  <button class="orb" data-action="expand" aria-label="展开胶囊"></button>
+  <main class="panel"></main>
+  <div class="strip"></div>
+  <div class="picker" role="listbox" hidden></div>`
+  const fills=root.querySelector('.paint').children
+  const lines=root.querySelector('.rim').children
+  const orb=root.querySelector('.orb'), strip=root.querySelector('.strip'), panel=root.querySelector('.panel')
+  let origin={x:0,y:0}, progress=0, target=0, frame, side=null
+  function draw() {
+    const W=innerWidth,H=innerHeight
+    const a=clamp(progress), b=clamp(progress-1), dock=clamp(-progress)
+    let x=origin.x*(1-a), y=origin.y*(1-b)
+    let w=mix(D,W,a), h=mix(D,H,b)
+    if(dock>0) {
+      const across=mix(D,12,dock), along=mix(D,52,dock)+16*Math.sin(Math.PI*dock)
+      const vertical=side==='left'||side==='right'
+      w=vertical?across:along
+      h=vertical?along:across
+      x+=(D-w)*(vertical?Number(side==='right'):.5)
+      y+=(D-h)*(vertical?.5:Number(side==='bottom'))
+    }
+    const r=Math.min(w/2,h/2,mix(D/2,28,b))
+    const cx=x+w/2,cy=y+h/2
+    const dx=Math.max(0,w/2-r),dy=Math.max(0,h/2-r)
+    const radius=r-.65
+    for(const [i,[sx,sy]] of corners.entries()) {
+      const t=translate(cx+sx*dx,cy+sy*dy)+' scale('+sx*radius+','+(-sy*radius)+')'
+      fills[i].style.transform=t
+      lines[i].style.transform=t
+      const horiz=i%2===0, len=horiz?dx:dy
+      const start=horiz?translate(cx-dx,cy+sy*(h/2-.65)):translate(cx+sx*(w/2-.65),cy-dy)
+      lines[4+i].style.transform=start+(horiz?'':' rotate(90deg)')+' scaleX('+2*len+')'
+    }
+    // Cover the interior joins by a fraction of a pixel. Alpha is applied once
+    // to the assembled shape, so these overlaps do not form darker seams.
+    fills[4].style.transform=translate(cx-dx-.5,y+.65)+' scale('+(2*dx+1)+','+(h-1.3)+')'
+    fills[5].style.transform=translate(x+.65,cy-dy-.5)+' scale('+(w-1.3)+','+(2*dy+1)+')'
+    pose(orb,translate(cx-D/2,cy-D/2)+' scale('+(1-.16*a-.5*dock)+')',clamp(1-2.15*a-1.55*dock))
+    const scale=clamp(w/W)
+    pose(strip,translate(cx-W/2,y+60*b)+' scale('+(scale)+')',clamp((a-.32)/.68))
+    pose(panel,translate(0,y)+' scaleY('+h/H+')',clamp((b-.76)/.24))
+  }
+  function go(next) {
+    cancelAnimationFrame(frame)
+    target=next
+    root.dataset.level=next
+    orb.inert=next>0
+    strip.inert=next<1
+    panel.inert=next!==2
+    let start=performance.now(), from=progress
+    const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
+    function tick(now) {
+      const to=from+Math.max(-1,Math.min(1,target-from))
+      const t=reduced||to===from?1:clamp((now-start)/(250*Math.max(.4,Math.abs(to-from))))
+      progress=mix(from,to,t*t*(3-2*t))
+      draw()
+      if(t===1) {
+        progress=to
+        if(to===target) {
+          root.dataset.rest=target
+          if(target>=0) side=null
+          settled(target)
+          return
+        }
+        start=now
+        from=to
+      }
+      frame=requestAnimationFrame(tick)
+    }
+    delete root.dataset.rest
+    tick(start)
+  }
+  window.addEventListener('resize',draw)
+  return {
+    go,
+    get level(){return target},
+    place(layout) {
+      origin=layout
+      if(layout.side) {side=layout.side;go(-1)}
+      else draw()
+    }
+  }
 }
