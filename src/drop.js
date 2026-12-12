@@ -29,10 +29,7 @@ export function mountDrop(root,surface,resize) {
     const width=level?surface.width:innerWidth
     const extra=Math.max(0,Math.min(amount,width-92))
     const span=92+extra
-    // When opening to the left, the HWND already moves to keep its right
-    // edge anchored. On close draw inside the upcoming, smaller bounds.
-    // Offsetting by the stale viewport width would clip the orb itself.
-    const origin=level?(width-544)/2:0
+    const origin=level?(width-544)/2:left?width-span:0
     drop.style.width=span+'px'
     drop.style.left=origin+'px'
     drop.style.top=level===2?'60px':'0'
@@ -57,9 +54,16 @@ export function mountDrop(root,surface,resize) {
   const paint=()=>new Promise(resolve=>requestAnimationFrame(resolve))
   async function animate(open) {
     const from=amount,to=open?extension:0
-    const duration=matchMedia('(prefers-reduced-motion: reduce)').matches?0:open?310:left?340:230
+    const duration=matchMedia('(prefers-reduced-motion: reduce)').matches?0:open?310:240
+    // The compositor presents the WebView and its HWND asynchronously.
+    // Reserve the menu bounds once, anchor the orb to the same screen edge,
+    // and animate only the SVG. Update hit testing as the path grows.
+    const nativeMenu=!level&&resize
+    if(open&&nativeMenu) {
+      await resize(extension,0)
+      await paint()
+    }
     const start=performance.now()
-    const queue=[]
     let t=0
     do {
       const now=await paint()
@@ -67,12 +71,12 @@ export function mountDrop(root,surface,resize) {
       t=duration?clamp((now-start)/duration):1
       amount=from+(to-from)*t*t*(3-2*t)
       draw()
-      if(!level&&resize) {
-        queue.push(amount)
-        if(open||queue.length>2)await resize(queue.shift())
-      }
+      if(nativeMenu)await resize(extension,amount)
     }while(t<1)
-    if(!open&&resize&&!level)for(const n of queue){await paint();await resize(n)}
+    if(!open&&nativeMenu) {
+      await paint()
+      await resize(0,0)
+    }
   }
   return {
     get active(){return active},

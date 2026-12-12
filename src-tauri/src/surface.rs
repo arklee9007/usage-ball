@@ -28,6 +28,7 @@ pub struct Layout {
     progress: f64,
     preferred: [f64; 2],
     menu: f64,
+    reveal: f64,
 }
 
 #[derive(Serialize, Clone)]
@@ -155,7 +156,7 @@ impl Layout {
         let mut dy = (y - height / 2.).abs();
         if self.menu > 0. {
             let u = if self.view().opens_left { width - x } else { x };
-            let end = (u - (width - 25.)).max(0.);
+            let end = (u - (BALL + self.reveal - 25.)).max(0.);
             return (u - 46.).powi(2) + dy * dy <= 46. * 46.
                 || (u >= 80. && end * end + dy * dy <= 25. * 25.);
         }
@@ -224,6 +225,7 @@ pub fn stage(
     state: State<'_, App>,
     progress: f64,
     menu: Option<f64>,
+    reveal: Option<f64>,
 ) -> Result<(), String> {
     let mut next = *state.surface.lock().map_err(message)?;
     let previous = next.bounds();
@@ -232,6 +234,7 @@ pub fn stage(
     } else {
         0.
     };
+    next.reveal = reveal.unwrap_or(next.menu).clamp(0., next.menu);
     next.progress = progress.clamp(-1., 2.);
     if previous != next.bounds() {
         next.apply(&window).map_err(message)?;
@@ -423,6 +426,10 @@ mod tests {
     fn menu_grows_inward_and_leaves_transparent_pixels_free() {
         let mut s = screen();
         s.menu = 452.;
+        s.reveal = 80.;
+        assert!(!s.hit(40., 46., 544., 92.));
+        assert!(s.hit(410., 46., 544., 92.));
+        s.reveal = s.menu;
         assert_eq!(s.bounds(), [1240, 915, 680, 115]);
         assert!(s.hit(498., 46., 544., 92.));
         assert!(s.hit(40., 46., 544., 92.));

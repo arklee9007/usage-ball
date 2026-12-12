@@ -427,7 +427,7 @@ async function update(change) {
 
 let gesture=null, dragged=false
 const surface=mount(container,native?progress=>invoke('stage',{progress}):null)
-const drop=mountDrop(container,surface,native?menu=>invoke('stage',{progress:0,menu}):null)
+const drop=mountDrop(container,surface,native?(menu,reveal)=>invoke('stage',{progress:0,menu,reveal}):null)
 const resizing=installResize(container,surface,()=>!drop.active&&!gesture&&!activePicker,
   async request=>native?invoke('resize_surface',request):{width:request.size[0],height:request.size[1]})
 const menu=container.querySelector('.picker')
