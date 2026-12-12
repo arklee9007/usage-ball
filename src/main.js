@@ -3,6 +3,8 @@ import { listen } from '@tauri-apps/api/event'
 
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { mount } from './orb.js'
+import { mountDrop } from './drop.js'
+import { installResize, preferredSize } from './resize.js'
 import './style.css'
 const container=document.querySelector('#app')
 const native=Boolean(window.__TAURI_INTERNALS__)
@@ -281,8 +283,8 @@ function countdown(reset) {
   const seconds=reset-Date.now()/1000
   if(!(seconds>0)) return '—'
   const m=Math.ceil(seconds/60), h=Math.floor(m/60)
-  if(h>=24) return Math.floor(h/24)+' 天 '+h%24+' 小时后'
-  return (h?h+' 小时 ':'')+m%60+' 分后'
+  if(h>=24) return Math.floor(h/24)+'天'+h%24+'小时'
+  return (h?h+'小时':'')+m%60+'分'
 }
 function ring(key,q,orb=false) {
   const n=q?.disabled?null:q?.remaining
@@ -302,7 +304,7 @@ function renderMeters(){
   const q=bucket(prefs.agent)
   const orb=container.querySelector('.orb')
   orb.innerHTML=ring(prefs.agent,q?.weekly?.remaining==null?q?.short:q.weekly,true)
-  orb.setAttribute('aria-label',surface.level<0?'恢复悬浮球':'展开胶囊')
+  orb.setAttribute('aria-label','展开胶囊')
   const strip=container.querySelector('.strip')
   strip.innerHTML=agents.map(([key,name])=>'<button class="pair" data-agent="'+key+'" aria-label="'+name+'" aria-pressed="'+(key===prefs.agent)+'">'+
     ['short','weekly'].map(kind=>'<span class="slot">'+ring(key,bucket(key)?.[kind])+'</span>').join('')+'</button>').join('')
@@ -330,7 +332,7 @@ function accountPicker(agent=prefs.agent) {
     ...accounts.filter(a=>a.key!==id).map(a=>[a.key,accountLabel(a,agent)])
   ],selected)
 }
-let activePicker,skipBlank=false
+let activePicker,skipBlank=false, pressing=false, deferredRender=false
 function closePicker() {
   if(!activePicker) return
   document.getElementById(activePicker)?.setAttribute('aria-expanded','false')
@@ -356,6 +358,8 @@ function openPicker(button) {
 function render() {
   // Keep both the menu and its anchor intact during live updates.
   if(activePicker || gesture) return
+  // A live update must not replace the pressed button before its click fires.
+  if(pressing){deferredRender=true;return}
   document.documentElement.dataset.theme=prefs.theme
   renderMeters()
   if(!panel()) return
@@ -365,7 +369,7 @@ function render() {
   const textPosition=focused instanceof HTMLInputElement?[focused.selectionStart,focused.selectionEnd]:null
   const dark=prefs.theme==='dark'
   const main=container.querySelector('.panel')
-  main.innerHTML='<header class="titlebar"><h1><span class="title-ring"></span>用量面板</h1><div class="controls">'+
+  main.innerHTML='<header class="titlebar"><h1><span class="title-ring" aria-hidden="true"></span>Usage Ball</h1><div class="controls">'+
     control('theme',dark?'切换浅色主题':'切换深色主题',icon(dark?'light':'dark'))+
     '<button data-action="sync" '+(flags.busy?'disabled':'')+'>'+icon('sync')+(flags.busy?'同步中…':'立即同步')+'</button>'+
     control('pin',prefs.pinned?'取消置顶':'置顶',icon('pin')+(prefs.pinned?'已置顶':'置顶'),prefs.pinned)+
@@ -422,11 +426,14 @@ async function update(change) {
 
 
 let gesture=null, dragged=false
-const surface=mount(container,level=>{
-  if(native)void invoke('stage',{level:Math.max(0,level),docked:level<0})
-})
+const surface=mount(container,native?progress=>invoke('stage',{progress}):null)
+const drop=mountDrop(container,surface,native?menu=>invoke('stage',{progress:0,menu}):null)
+const resizing=installResize(container,surface,()=>!drop.active&&!gesture&&!activePicker,
+  async request=>native?invoke('resize_surface',request):{width:request.size[0],height:request.size[1]})
 const menu=container.querySelector('.picker')
 function go(level) {
+  if(drop.active){void drop.close().then(()=>go(level));return}
+  delete container.dataset.edge
   closePicker()
   if(level===surface.level)return
   surface.go(level)
@@ -456,6 +463,7 @@ async function choose(id,value) {
 }
 window.addEventListener('pointerdown',ev=>{
   skipBlank=false
+  pressing=ev.button===0 && Boolean(ev.target.closest('button'))
   if(activePicker&&!ev.target.closest('.picker,[data-picker]')) {
     skipBlank=!ev.target.closest('button,input')
     closePicker()
@@ -464,6 +472,17 @@ window.addEventListener('pointerdown',ev=>{
   }
 },true)
 window.addEventListener('keydown',ev=>{
+  if(drop.active) {
+    if(ev.key==='Escape')void drop.close()
+    if(['ArrowLeft','ArrowRight','Tab'].includes(ev.key)) {
+      ev.preventDefault()
+      const items=[...container.querySelectorAll('[data-command]')]
+      const dir=ev.shiftKey||ev.key==='ArrowLeft'?-1:1
+      items[(items.indexOf(document.activeElement)+dir+items.length)%items.length].focus()
+    }
+    return
+  }
+  if(resizing())return
   if(activePicker) {
     if(ev.key==='Escape'||ev.key==='Tab') {closePicker();return}
     if(['ArrowDown','ArrowUp'].includes(ev.key)) {
@@ -477,11 +496,22 @@ container.addEventListener('click',async ev=>{
   if(skipBlank){skipBlank=false;if(!ev.target.closest('button'))return}
   if(dragged&&ev.detail)return
   const button=ev.target.closest('button')
-  if(!button) {
-    if(ev.target.closest('.strip')&&surface.level===1)go(0)
-    else if(panel()&&ev.target.matches('.panel,.body,nav,footer,.titlebar,.inset'))go(1)
+  if(drop.active) {
+    const cmd=button?.dataset.command
+    if(cmd==='theme')void update({theme:prefs.theme==='dark'?'light':'dark'})
+    await drop.close()
+    if(cmd==='quit'&&native)await invoke('quit_ball')
+    if(cmd==='show'||cmd==='sync-settings')action(cmd)
+    if(cmd==='sync')await syncNow()
     return
   }
+  if(resizing())return
+  if(surface.level===1){
+    const x=ev.detail?ev.clientX:button?.getBoundingClientRect().x+button?.offsetWidth/2
+    go(x<surface.width/3||x>2*surface.width/3?0:2)
+    return
+  }
+  if(!button)return
   const d=button.dataset
   if(d.picker){openPicker(button);return}
   if(d.value!==undefined){await choose(activePicker,d.value);return}
@@ -496,22 +526,22 @@ container.addEventListener('click',async ev=>{
   if(d.tab){tab=d.tab;render();scrollTop()}
   if(d.activity){activityRange=d.activity;render()}
   switch(d.action) {
-    case 'expand':go(surface.level<0?0:1);break
+    case 'expand':go(1);break
     case 'collapse':go(1);break
     case 'close':go(0);break
     case 'theme':await update({theme:prefs.theme==='dark'?'light':'dark'});break
     case 'pin':await update({pinned:!prefs.pinned});break
-    case 'sync':
-      if(native) {
-        try {
-          if(prefs.agent==='agy')selectedAccounts.delete('agy')
-          await invoke('refresh_quota')
-          await load()
-        } catch {error='发起同步失败';render()}
-      }
-      break
+    case 'sync':await syncNow();break
   }
 })
+async function syncNow() {
+  if(!native)return
+  try {
+    if(prefs.agent==='agy')selectedAccounts.delete('agy')
+    await invoke('refresh_quota')
+    await load()
+  } catch {error='发起同步失败';render()}
+}
 container.addEventListener('change',async ev=>{
   const el=ev.target
   if(el.id==='sync-on-start')await schedule(prefs.syncHours,el.checked)
@@ -550,7 +580,7 @@ container.addEventListener('input',(ev)=>{
 container.addEventListener('pointerdown',ev=>{
   dragged=false
   gesture=null
-  if(!native||ev.button!==0||surface.level<0||activePicker||!container.hasAttribute('data-rest'))return
+  if(!native||drop.active||resizing()||ev.button!==0||surface.level<0||activePicker||!container.hasAttribute('data-rest'))return
   if(!ev.target.closest('.orb,.strip,.titlebar')||ev.target.closest('.controls'))return
   gesture={id:ev.pointerId,x:ev.clientX,y:ev.clientY}
 })
@@ -559,15 +589,34 @@ window.addEventListener('pointermove',ev=>{
   if(Math.hypot(ev.clientX-gesture.x,ev.clientY-gesture.y)*devicePixelRatio<4)return
   gesture=null
   dragged=true
+  endPress()
   void getCurrentWindow().startDragging().catch(console.error)
 })
-for(const type of ['pointerup','pointercancel','blur'])window.addEventListener(type,()=>{gesture=null})
+function endPress(){
+  gesture=null
+  pressing=false
+  if(deferredRender){
+    deferredRender=false
+    setTimeout(render,0)
+  }
+}
+for(const type of ['pointerup','pointercancel','blur'])window.addEventListener(type,endPress)
 window.addEventListener('contextmenu',ev=>{
   ev.preventDefault()
   closePicker()
-  if(native)void invoke('ball_menu')
+  if(drop.active){void drop.close();return}
+  if(resizing()||gesture||surface.level<0||!container.hasAttribute('data-rest'))return
+  delete container.dataset.edge
+  void drop.open([
+    ['show',panel()?'收起面板':'展开面板'],['sync',icon('sync')+'立即同步'],
+    ['sync-settings','同步设置'],['theme',prefs.theme==='dark'?icon('light')+'浅色模式':icon('dark')+'深色模式'],
+    ['quit','退出']
+  ])
 })
 function action(name) {
+  if(name==='outside'){closePicker();void drop.close();return}
+  if(name==='reveal'&&surface.level<0)go(0)
+  if(name==='tuck'&&surface.level===0&&!gesture&&!drop.active)go(-1)
   if(name==='show')go(panel()?0:2)
   if(name==='restore'&&surface.level<0)go(0)
   if(name==='close')go(0)
@@ -583,8 +632,11 @@ if(native) {
   await listen('surface-action',({payload})=>action(payload))
   await listen('surface-layout',({payload})=>surface.place(payload))
   await listen('usage-changed',load)
-  surface.place(await invoke('layout'))
-} else surface.place({x:0,y:0})
+  surface.place(await invoke('layout',{preferred:preferredSize()}))
+} else {
+  const [width,height]=preferredSize()
+  surface.place({width,height})
+}
 surface.go(0)
 render()
 if(native) {

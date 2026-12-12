@@ -2,7 +2,7 @@ param([Parameter(Mandatory=$true)][string]$SevenZip)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $release = Join-Path $root 'src-tauri\target\release'
-$installer = Join-Path $release 'bundle\nsis\Usage-Ball-1.1.0-x64-setup.exe'
+$installer = Join-Path $release 'bundle\nsis\Usage-Ball-1.1.1-x64-setup.exe'
 $built = Join-Path $release 'usage-ball.exe'
 $stage = Join-Path $release 'nsis-payload-verified'
 New-Item -ItemType Directory -Force $stage | Out-Null

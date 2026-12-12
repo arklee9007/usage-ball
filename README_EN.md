@@ -6,7 +6,9 @@ Usage Ball is a floating Windows desktop widget for checking remaining quota, to
 
 ## Features
 
-- **Desktop orb.** See your remaining quota at a glance. Click the orb for six quota rings, then click a ring to open the dashboard in the same window. Drag the orb, the strip or the title bar to move it. Drag the orb to a screen edge to tuck it away. Click the exposed strip to bring it back.
+- **Three views.** Click the orb to see six quota rings. Click the middle third of the strip to open the dashboard or either outer third to return to the orb. The dashboard arrow returns to the strip and × returns to the orb. Both expanded views stay open when you click another app.
+- **Moving and docking.** Drag the orb, strip or dashboard title bar to move it. Drag the orb to a screen edge to tuck it away. Hover over the exposed edge to reveal it. Move the pointer away to tuck it back in, or drag it away from the edge to undock.
+- **Size and appearance.** The orb stays at 92×92 logical pixels. Drag either side to change the shared width of the strip and dashboard. Drag the dashboard’s bottom edge or corners to change its height. The minimum sizes are 688×92 and 688×500. Your sizes persist across restarts. Right-click any view to switch themes, toggle the dashboard, sync now, open sync settings or quit.
 - **Quotas and accounts.** See usage windows, reset times, plan details, and the number of Codex quota reset cards when reported by the service. Switch the view between your current and historical accounts. The Claude Code tab is reserved for future integration.
 - **Usage history and project snapshots.** Browse local token records, an activity heatmap, estimated API-equivalent costs, and project activity by local folder.
 - **Sync and desktop settings.** Sync manually, on a schedule, or on app launch. Configure launch at Windows sign-in, dashboard pinning, and light or dark mode.
@@ -31,7 +33,7 @@ Sync settings (sample data)
 
 Frames from the water-drop docking and restore animation
 
-![The orb tucks into the screen edge like a water drop and pops out when clicked](docs/screenshots/water-drop-docking.png)
+![The orb tucks into the screen edge like a water drop and pops out on hover](docs/screenshots/water-drop-docking.png)
 
 Orb close-up
 
@@ -41,7 +43,7 @@ Orb close-up
 
 | Platform | Installer | Download |
 | --- | --- | --- |
-| Windows 10 / 11 (x64) | `Usage-Ball-1.1.0-x64-setup.exe` (NSIS) | [v1.1.0 Release](https://github.com/arklee9007/usage-ball/releases/tag/v1.1.0) · [All releases](https://github.com/arklee9007/usage-ball/releases) |
+| Windows 10 / 11 (x64) | `Usage-Ball-1.1.1-x64-setup.exe` (NSIS) | [v1.1.1 Release](https://github.com/arklee9007/usage-ball/releases/tag/v1.1.1) · [All releases](https://github.com/arklee9007/usage-ball/releases) |
 
 Windows 10 / 11 64-bit (x64, Intel / AMD) only. No macOS version, and no build for ARM-based Windows (e.g. Snapdragon) either.
 
@@ -55,7 +57,7 @@ The installer is unsigned, so Windows SmartScreen may warn about an unknown publ
 
 ## Get started in three steps
 
-1. Open **Usage Ball** and click the orb, then click a ring to open the dashboard.
+1. Open **Usage Ball** and click the orb, then click the middle of the strip to open the dashboard. Use the up arrow to return to the strip or × to return directly to the orb.
 2. Select **Codex** or **反重力** (Antigravity), sign in to the corresponding local CLI, and click **立即同步** (Sync now).
 3. Browse **额度** (Quotas), **消耗历史** (Usage history), and **项目快照** (Project snapshots). Use **同步设置** (Sync settings) to change automatic sync or launch at Windows sign-in.
 
@@ -76,7 +78,7 @@ Find the Windows x64 NSIS installer in `src-tauri/target/release/bundle/nsis/`. 
 
 ## Versioning
 
-The current version is **1.1.0**. Stable releases use `MAJOR.MINOR.PATCH` for incompatible changes, backward-compatible features, and fixes, respectively. See the [versioning policy](VERSIONING.md) for upgrades and rollbacks and the [changelog](CHANGELOG.md) for release history.
+The current version is **1.1.1**. Stable releases use `MAJOR.MINOR.PATCH` for incompatible changes, backward-compatible features, and fixes, respectively. See the [versioning policy](VERSIONING.md) for upgrades and rollbacks and the [changelog](CHANGELOG.md) for release history.
 
 ## Contributing
 

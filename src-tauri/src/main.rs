@@ -35,7 +35,6 @@ struct App {
     busy: Arc<AtomicBool>,
     smoke: Option<PathBuf>,
     surface: Mutex<surface::Layout>,
-    menu: Menu<tauri::Wry>,
 }
 
 fn message(error: impl std::fmt::Display) -> String {
@@ -176,11 +175,8 @@ async fn add_project_folder(
 }
 
 #[tauri::command]
-fn ball_menu(window: WebviewWindow, state: State<'_, App>) -> Result<(), String> {
-    if window.label() == "ball" {
-        window.popup_menu(&state.menu).map_err(message)?;
-    }
-    Ok(())
+fn quit_ball(app: AppHandle) {
+    app.exit(0);
 }
 
 #[tauri::command]
@@ -230,7 +226,7 @@ fn menu_action(app: &AppHandle, event: tauri::menu::MenuEvent) {
 
 #[tauri::command]
 fn web_ready(window: WebviewWindow, state: State<'_, App>, verified: Option<bool>) -> Result<(), String> {
-    window.show().map_err(message)?;
+    surface::show(&window).map_err(message)?;
     if let (Some(path),Some(result)) = (&state.smoke, verified) {
         let data=serde_json::json!({"webviewReady":[window.label()],"expandCollapse":result,"appVersion":env!("CARGO_PKG_VERSION")});
         fs::write(path, data.to_string()).map_err(message)?;
@@ -428,7 +424,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(ball) = app.get_webview_window("ball") {
                 let _ = app.emit("surface-action", "restore");
-                let _ = ball.show();
+                let _ = surface::show(&ball);
                 let _ = ball.set_focus();
             }
         }))
@@ -439,7 +435,8 @@ fn main() {
             refresh_quota,
             sync_settings,
             add_project_folder,
-            ball_menu,
+            quit_ball,
+            surface::resize_surface,
             surface::layout,
             surface::stage,
             startup,
@@ -468,11 +465,11 @@ fn main() {
                 busy: busy.clone(),
                 smoke: smoke.clone(),
                 surface: Mutex::default(),
-                menu: menu.clone(),
             });
             let ball = WebviewWindowBuilder::new(app, "ball", WebviewUrl::App("index.html".into()))
                 .title("用量悬浮球")
-                .inner_size(surface::WIDTH, surface::HEIGHT)
+                .inner_size(surface::BALL, surface::BALL)
+                .min_inner_size(surface::BALL, surface::BALL)
                 .initialization_script(if smoke.is_some() { "window.usageBallVerifyMotion=true" } else { "" })
                 .transparent(true)
                 .decorations(false)

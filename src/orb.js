@@ -1,6 +1,6 @@
 // A single scalable outline. Four quarter circles, straight edges and an
 // overlapping centre keep their curvature and one-pixel rim at every aspect ratio.
-const D = 128
+const D = 92
 const clamp = n => Math.max(0, Math.min(1,n))
 const mix = (a,b,p) => a+(b-a)*p
 const corners = [[-1,-1],[1,-1],[1,1],[-1,1]]
@@ -9,7 +9,7 @@ function pose(el, transform, alpha=1) {
   el.style.transform=transform
   el.style.opacity=alpha
 }
-export function mount(root, settled) {
+export function mount(root, resize) {
   root.innerHTML=`<svg class="skin" aria-hidden="true" width="100%" height="100%">
     <g class="paint">
       ${corners.map(()=>'<path d="M0 0V-1A1 1 0 0 1 1 0Z"/>').join('')}
@@ -27,12 +27,17 @@ export function mount(root, settled) {
   const fills=root.querySelector('.paint').children
   const lines=root.querySelector('.rim').children
   const orb=root.querySelector('.orb'), strip=root.querySelector('.strip'), panel=root.querySelector('.panel')
-  let origin={x:0,y:0}, progress=0, target=0, frame, side=null
+  let W=688, H=500, progress=0, target=0, frame, side=null, pending=Promise.resolve(), animation=0
+  let opensLeft=false
   function draw() {
-    const W=innerWidth,H=innerHeight
     const a=clamp(progress), b=clamp(progress-1), dock=clamp(-progress)
-    let x=origin.x*(1-a), y=origin.y*(1-b)
+    let x=0, y=0
+    // Follow the actual WebView bounds when Windows coalesces resize messages.
     let w=mix(D,W,a), h=mix(D,H,b)
+    if(resize) {
+      w=Math.min(w,innerWidth)
+      h=Math.min(h,innerHeight)
+    }
     if(dock>0) {
       const across=mix(D,12,dock), along=mix(D,52,dock)+16*Math.sin(Math.PI*dock)
       const vertical=side==='left'||side==='right'
@@ -64,6 +69,8 @@ export function mount(root, settled) {
   }
   function go(next) {
     cancelAnimationFrame(frame)
+    const id=++animation
+    const sizes=[]
     target=next
     root.dataset.level=next
     orb.inert=next>0
@@ -71,19 +78,29 @@ export function mount(root, settled) {
     panel.inert=next!==2
     let start=performance.now(), from=progress
     const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
-    function tick(now) {
-      const to=from+Math.max(-1,Math.min(1,target-from))
+    async function tick(now) {
+      const to=target>from?Math.min(target,Math.floor(from)+1):Math.max(target,Math.ceil(from)-1)
       const t=reduced||to===from?1:clamp((now-start)/(250*Math.max(.4,Math.abs(to-from))))
-      progress=mix(from,to,t*t*(3-2*t))
+      progress=t===1?to:mix(from,to,t*t*(3-2*t))
       draw()
+      if(resize) {
+        // WebView2 can still be presenting an older surface when Windows
+        // resizes the HWND. On contraction let two paints retire first.
+        const shrinking=from>to && from>0
+        if(shrinking) sizes.push(progress)
+        const value=shrinking?(sizes.length>2?sizes.shift():from):progress
+        pending=pending.then(()=>resize(value)).catch(console.error)
+        await pending
+        if(id!==animation)return
+        if(shrinking && t===1 && value!==to){frame=requestAnimationFrame(tick);return}
+      }
       if(t===1) {
         progress=to
         if(to===target) {
           root.dataset.rest=target
-          if(target>=0) side=null
-          settled(target)
           return
         }
+        sizes.length=0
         start=now
         from=to
       }
@@ -96,9 +113,18 @@ export function mount(root, settled) {
   return {
     go,
     get level(){return target},
+    get width(){return W},
+    get height(){return H},
+    get opensLeft(){return opensLeft},
+    get layout(){return {width:W,height:H,side,opens_left:opensLeft}},
     place(layout) {
-      origin=layout
-      if(layout.side) {side=layout.side;go(-1)}
+      opensLeft=layout.opens_left
+      side=layout.side
+      W=layout.width
+      H=layout.height
+      root.style.setProperty('--width',W+'px')
+      root.style.setProperty('--height',H+'px')
+      if(side && target===0)go(-1)
       else draw()
     }
   }

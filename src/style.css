@@ -25,7 +25,7 @@ button:disabled { opacity:.56; cursor:wait }
 h1,h2,h3,p,dl,dd { margin:0 }
 h1,h2,.provider,.controls,.titlebar,nav,footer,.section-title,.account-head,.membership-head,.select,.setup,.switch,.status-line { display:flex; align-items:center; gap:9px }
 .titlebar,footer,.section-title,.account-head,.membership-head,.setup { justify-content:space-between }
-h1 { font-size:21px; letter-spacing:.02em; gap:12px }
+h1 { font-size:17px; letter-spacing:.01em; gap:8px }
 h2 { font-size:17px; line-height:24px }
 h3 { margin:18px 0 10px }
 .icon { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linejoin:round; stroke-linecap:round }
@@ -33,14 +33,29 @@ h3 { margin:18px 0 10px }
 .skin { opacity:.9; pointer-events:none }
 .paint { fill:var(--base) }
 .rim { stroke:var(--edge); stroke-width:1.25; stroke-linecap:round }
-.orb { width:128px; height:128px; border-radius:50% }
-.strip { width:100%; height:128px; display:grid; grid-template-columns:repeat(3,1fr); padding:0 6%; align-items:center }
-.pair { display:grid; grid-template-columns:1fr 1fr; gap:0; height:100% }
-.slot { display:grid; justify-items:center; align-content:center; gap:3px }
-.slot strong { font-size:19px; line-height:23px; letter-spacing:-.025em }
+.orb { width:92px; height:92px; border-radius:50% }
+.strip { width:var(--width); height:92px; display:grid; grid-template-columns:repeat(3,1fr); padding:0 6%; align-items:center }
+.pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0; height:100% }
+.slot { display:grid; justify-items:center; align-content:center; gap:1px }
+.slot strong { font-size:16px; line-height:19px; letter-spacing:-.025em }
 .slot small { font-size:12px; line-height:16px; color:var(--muted) }
-.meter { display:grid; place-items:center; width:56px; height:56px; border-radius:50%; margin-bottom:2px; background:#212327; color:white }
-[data-theme=light] .meter { background:#363a43 }
+.meter { display:grid; place-items:center; width:40px; height:40px; border-radius:50%; margin-bottom:2px; background:black; color:white }
+[data-theme=light] .strip .meter { background:white; color:black }
+[data-level="1"] .slot {
+  grid-template-columns:auto auto;
+  justify-content:center;
+  gap:4px 3px;
+  padding-top:2px;
+}
+[data-level="1"] .meter { grid-column:1/-1; margin:0; width:42px; height:42px }
+[data-level="1"] .slot strong { font-size:13px; line-height:16px }
+[data-level="1"] .slot small { font-size:11px; line-height:16px; white-space:nowrap }
+[data-level="1"] .pair { border-radius:46px }
+#app[data-edge] * { cursor:inherit }
+#app[data-edge=w],#app[data-edge=e] { cursor:ew-resize }
+#app[data-edge=s] { cursor:ns-resize }
+#app[data-edge=ne],#app[data-edge=sw] { cursor:nesw-resize }
+#app[data-edge=nw],#app[data-edge=se] { cursor:nwse-resize }
 .meter>* { grid-area:1/1 }
 .meter svg { width:100%; height:100%; fill:none; stroke-width:6.2; transform:rotate(-90deg) }
 .rail { stroke:var(--rail) }
@@ -51,14 +66,14 @@ h3 { margin:18px 0 10px }
 .codex { --brand:#DCE0EA; --mark:url('./marks/codex.svg') }
 .logo { display:inline-block; width:1.2em; height:1.2em; background:currentColor; mask:var(--mark) center/contain no-repeat; flex-shrink:0 }
 .logo.agy { mask-size:136% }
-.meter .logo { width:24px; height:24px }
-.orb .meter { width:82px; height:82px; margin:0; background:none; color:inherit }
+.meter .logo { width:18px; height:18px }
+.orb .meter { width:62px; height:62px; margin:0; background:none; color:inherit }
 .orb .meter svg { stroke-width:5.3; stroke-linecap:round }
-.orb strong { font-size:21px; letter-spacing:-.04em }
+.orb strong { font-size:16px; letter-spacing:-.04em }
 [data-theme=light] .orb .codex svg { filter:drop-shadow(0 0 1px #263348) }
-.panel { width:100%; height:100%; transform-origin:top center; padding:0 22px; display:grid; grid-template-rows:60px 128px 54px minmax(0,1fr) 36px; overflow:hidden; border-radius:28px }
+.panel { width:var(--width); height:var(--height); transform-origin:top center; padding:0 22px; display:grid; grid-template-rows:60px 92px 54px minmax(0,1fr) 36px; overflow:hidden; border-radius:28px }
 .titlebar { cursor:move; padding:0 4px }
-.title-ring { width:19px; height:19px; border-radius:50%; border:1.5px solid currentColor }
+.title-ring { width:19px; height:19px; background:url('../src-tauri/icons/icon.svg') center/contain no-repeat }
 .controls { gap:7px }
 .controls button,.section-title>[data-action],.select-trigger,.pill { border:1px solid var(--line); background:var(--card); font-size:13px; padding:5px 13px; min-height:31px }
 .controls .control:not([aria-pressed]) { padding:6px; width:33px }
@@ -144,14 +159,25 @@ footer { padding:0 7px }
   .glass+.glass { margin-top:8px }
   .heatmap:not(.heatmap-week) { grid-template-rows:repeat(7,7px) }
   .legend { gap:1px }
-  .panel { grid-template-rows:60px 128px 48px minmax(0,1fr) 32px }
+  .panel { grid-template-rows:60px 92px 48px minmax(0,1fr) 32px }
 }
 @media(max-width:760px) {
   .panel { padding:0 12px }
   .strip { padding:0 5% }
-  .slot small { font-size:10px }
-  .metric strong { font-size:14px }
+  .slot small { white-space:nowrap }
+  .metric strong { font-size:15px }
   .metric+.metric { padding-left:7px }
   .metric { padding-right:6px }
   nav button { padding:5px 10px }
 }
+
+.drop { position:absolute; z-index:5; height:92px; top:0; left:0; pointer-events:none }
+.drop svg.outline { position:absolute; inset:0; width:100%; height:100%; fill:var(--base); stroke:var(--edge); stroke-width:1.25; opacity:.9 }
+.drop .commands { position:absolute; top:21px; height:50px; display:flex; width:440px; align-items:center; justify-content:space-evenly }
+.commands button { padding:8px 11px; font-size:13px; font-weight:500 }
+.commands button:hover,.commands button:focus-visible { background:var(--hover); color:var(--active) }
+.drop[data-ready] button { pointer-events:auto }
+#app[data-drop="0"] .skin { visibility:hidden }
+#app[data-drop] .orb { z-index:6; pointer-events:none }
+#app[data-drop] .strip { pointer-events:none }
+#app[data-drop] .orb { transform:translate(var(--orb-x),var(--orb-y))!important; opacity:var(--orb-alpha,1)!important }
