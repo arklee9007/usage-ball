@@ -28,7 +28,8 @@ export function mount(root, resize) {
   const lines=root.querySelector('.rim').children
   const orb=root.querySelector('.orb'), strip=root.querySelector('.strip'), panel=root.querySelector('.panel')
   let W=688, H=500, progress=0, target=0, frame, side=null, pending=Promise.resolve(), animation=0
-  let opensLeft=false
+  let opensLeft=true, offset=[0,0], menuOffset=452
+  const paint=()=>new Promise(resolve=>requestAnimationFrame(resolve))
   function draw() {
     const a=clamp(progress), b=clamp(progress-1), dock=clamp(-progress)
     let x=0, y=0
@@ -38,6 +39,11 @@ export function mount(root, resize) {
       w=Math.min(w,innerWidth)
       h=Math.min(h,innerHeight)
     }
+    // Coordinates are relative to the largest stage in this transition.
+    const dx0=resize?offset[0]:0
+    const dy0=resize?offset[1]:0
+    x=dx0*(1-a)
+    y=dy0*(1-b)
     if(dock>0) {
       const across=mix(D,12,dock), along=mix(D,52,dock)+16*Math.sin(Math.PI*dock)
       const vertical=side==='left'||side==='right'
@@ -62,54 +68,67 @@ export function mount(root, resize) {
     // to the assembled shape, so these overlaps do not form darker seams.
     fills[4].style.transform=translate(cx-dx-.5,y+.65)+' scale('+(2*dx+1)+','+(h-1.3)+')'
     fills[5].style.transform=translate(x+.65,cy-dy-.5)+' scale('+(w-1.3)+','+(2*dy+1)+')'
-    pose(orb,translate(cx-D/2,cy-D/2)+' scale('+(1-.16*a-.5*dock)+')',clamp(1-2.15*a-1.55*dock))
-    const scale=clamp(w/W)
-    pose(strip,translate(cx-W/2,y+60*b)+' scale('+(scale)+')',clamp((a-.32)/.68))
+    pose(orb,translate(dock?cx-D/2:dx0,dock?cy-D/2:dy0)+' scale('+(1-.16*a-.5*dock)+')',clamp(1-2.15*a-1.55*dock))
+    pose(strip,translate(0,y+60*b),clamp((a-.32)/.68))
+    strip.style.clipPath=a>=1?'none':'inset(0 '+Math.max(0,W-x-w)+'px 0 '+x+'px round 46px)'
     pose(panel,translate(0,y)+' scaleY('+h/H+')',clamp((b-.76)/.24))
   }
   function go(next) {
     cancelAnimationFrame(frame)
     const id=++animation
-    const sizes=[]
+    const canvas=Math.max(next,Math.ceil(progress),0)
     target=next
     root.dataset.level=next
     orb.inert=next>0
     strip.inert=next<1
     panel.inert=next!==2
-    let start=performance.now(), from=progress
+    let last=0, elapsed=0, from=progress
     const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
     async function tick(now) {
       const to=target>from?Math.min(target,Math.floor(from)+1):Math.max(target,Math.ceil(from)-1)
-      const t=reduced||to===from?1:clamp((now-start)/(250*Math.max(.4,Math.abs(to-from))))
+      // A delayed callback must not skip the middle of the morph.
+      elapsed+=Math.min(32,Math.max(0,now-last))
+      last=now
+      const t=reduced||to===from?1:clamp(elapsed/(250*Math.max(.4,Math.abs(to-from))))
       progress=t===1?to:mix(from,to,t*t*(3-2*t))
       draw()
-      if(resize) {
-        // WebView2 can still be presenting an older surface when Windows
-        // resizes the HWND. Keep a short paint buffer during contraction,
-        // especially for the first frame of a full dashboard at the top
-        // of the screen where moving the HWND cannot hide a stale edge.
-        const shrinking=from>to && from>0
-        if(shrinking) sizes.push(progress)
-        const value=shrinking?(sizes.length>4?sizes.shift():from):progress
-        pending=pending.then(()=>resize(value)).catch(console.error)
-        await pending
-        if(id!==animation)return
-        if(shrinking && t===1 && value!==to){frame=requestAnimationFrame(tick);return}
-      }
       if(t===1) {
         progress=to
         if(to===target) {
+          if(resize) {
+            if(canvas>target) {
+              await paint()
+              await paint()
+              if(id!==animation)return
+            }
+            pending=pending.then(()=>resize(next)).catch(console.error)
+            await pending
+            if(id!==animation)return
+            await paint()
+            if(id!==animation)return
+          }
           root.dataset.rest=target
+          root.dispatchEvent(new Event("settled"))
           return
         }
-        sizes.length=0
-        start=now
+        elapsed=0
         from=to
       }
       frame=requestAnimationFrame(tick)
     }
     delete root.dataset.rest
-    tick(start)
+    async function begin() {
+      if(resize && canvas>0) {
+        pending=pending.then(()=>resize(canvas)).catch(console.error)
+        await pending
+        if(id!==animation)return
+        await paint()
+        if(id!==animation)return
+      }
+      last=performance.now()
+      tick(last)
+    }
+    void begin()
   }
   window.addEventListener('resize',draw)
   return {
@@ -118,16 +137,19 @@ export function mount(root, resize) {
     get width(){return W},
     get height(){return H},
     get opensLeft(){return opensLeft},
-    get layout(){return {width:W,height:H,side,opens_left:opensLeft}},
+    get origin(){return resize?offset:[0,0]},
+    get menuOffset(){return menuOffset},
+    get layout(){return {width:W,height:H,side,opens_left:opensLeft,offset,menu_offset:menuOffset}},
     place(layout) {
-      opensLeft=layout.opens_left
+      opensLeft=layout.opens_left??true
+      offset=layout.offset??[opensLeft?layout.width-D:0,0]
+      menuOffset=layout.menu_offset??(opensLeft?452:0)
       side=layout.side
       W=layout.width
       H=layout.height
       root.style.setProperty('--width',W+'px')
       root.style.setProperty('--height',H+'px')
-      if(side && target===0)go(-1)
-      else draw()
+      draw()
     }
   }
 }

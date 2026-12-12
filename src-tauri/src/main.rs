@@ -80,7 +80,7 @@ async fn dashboard(
             .unwrap_or(&settings.agent);
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(Snapshot {
             view: store::view(&db, selected, detail, account.as_deref())?,
-            current: [store::view(&db, "claude", false, None)?, store::view(&db, "agy", false, None)?, store::view(&db, "codex", false, None)?],
+            current: [store::view(&db, "codex", false, None)?, store::view(&db, "agy", false, None)?, store::view(&db, "claude", false, None)?],
             settings,
             busy,
             autostart,
@@ -119,23 +119,28 @@ fn preferences(
 }
 
 #[tauri::command]
-fn refresh_quota(state: State<'_, App>) {
-    let _ = state.refresh.send(SyncRequest::Now);
+fn refresh_quota(state: State<'_, App>) -> Result<(), String> {
+    state.refresh.send(SyncRequest::Now).map_err(message)
 }
 
 #[tauri::command]
 fn sync_settings(
     app: AppHandle,
     state: State<'_, App>,
-    hours: u64,
+    minutes: u64,
+    time_zone: String,
     on_start: bool,
 ) -> Result<(), String> {
-    if !matches!(hours, 1 | 3 | 6 | 12 | 24) {
+    if !time_zone.is_empty() && time_zone.parse::<chrono_tz::Tz>().is_err() {
+        return Err("无效时区".into());
+    }
+    if !matches!(minutes, 1 | 5 | 15 | 60 | 180 | 360 | 720 | 1440) {
         return Err("无效同步间隔".into());
     }
     let mut db = store::open(&state.db).map_err(message)?;
     store::update_settings(&mut db, |p| {
-        p.sync_hours = hours;
+        p.sync_minutes = minutes;
+        p.time_zone = time_zone;
         p.sync_on_start = on_start;
     })
     .map_err(message)?;
@@ -217,8 +222,8 @@ fn startup(app: AppHandle, enabled: bool) -> Result<bool, String> {
 
 fn menu_action(app: &AppHandle, event: tauri::menu::MenuEvent) {
     match event.id().as_ref() {
-        action @ ("show" | "sync-settings") => { let _ = app.emit("surface-action", action); }
-        "sync" => refresh_quota(app.state()),
+        action @ ("show" | "sync-settings" | "time-zone" | "theme") => { let _ = app.emit("surface-action", action); }
+        "sync" => { let _ = refresh_quota(app.state()); }
         "quit" => app.exit(0),
         _ => {}
     }
@@ -317,41 +322,58 @@ fn workers(
     });
     std::thread::spawn(move || {
         // Import existing local usage before taking the first reconciliation baseline.
-        let _ = imported.recv_timeout(Duration::from_secs(120));
+        let _ = imported.recv_timeout(Duration::from_secs(3));
         let mut last = Instant::now();
         let mut start_now = settings(&db).unwrap_or_default().sync_on_start;
+        let mut retry = false;
+        let (export, exports) = mpsc::sync_channel(1);
+        let export_db = db.clone();
+        std::thread::spawn(move || while exports.recv().is_ok() {
+            if let Ok(c) = store::open(&export_db) {
+                if let Err(e) = widget::export(&c) { eprintln!("Widget export failed: {e}"); }
+            }
+        });
         loop {
-            let hours = settings(&db).unwrap_or_default().sync_hours.clamp(1, 24);
-            let wait = Duration::from_secs(hours * 3600).saturating_sub(last.elapsed());
+            let minutes = settings(&db).unwrap_or_default().sync_minutes.clamp(1, 1440);
+            let wait = Duration::from_secs(if retry { 60 } else { minutes * 60 }).saturating_sub(last.elapsed());
             if !start_now {
                 match requests.recv_timeout(wait) {
                     Ok(SyncRequest::ScheduleChanged) => continue,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Ok(SyncRequest::Now) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Ok(SyncRequest::Now) => retry = false,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
             }
             start_now = false;
             while requests.try_recv().is_ok() {}
-            last = Instant::now();
             busy.store(true, Ordering::Relaxed);
             let _ = scan_local.try_send(());
             let _ = app.emit("usage-changed", ());
-            std::thread::scope(|scope| {
-                for read in [remote::codex, remote::agy] {
-                    let app = &app;
-                    let db = &db;
-                    scope.spawn(move || {
-                        let r = read();
-                        if let Ok(mut c) = store::open(db) {
-                            let _ = store::save_remote(&mut c, &r);
-                        }
-                        let _ = app.emit("usage-changed", ());
-                    });
-                }
-            });
-            if let Ok(c) = store::open(&db) {
-                if let Err(e) = widget::export(&c) { eprintln!("Widget export failed: {e}"); }
+            // Only the coordinator writes results. Late replies cannot overwrite a newer round.
+            let (send, replies) = mpsc::channel();
+            let mut pending = vec!["codex", "agy"];
+            for read in [remote::codex, remote::agy] {
+                let send = send.clone();
+                std::thread::spawn(move || { let _ = send.send(read()); });
             }
+            drop(send);
+            let deadline = Instant::now() + Duration::from_secs(100);
+            let mut failed = false;
+            while let Ok(result) = replies.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                pending.retain(|&agent| agent != result.agent);
+                failed |= matches!(result.state.as_str(), "offline" | "changed" | "pending");
+                failed |= store::open(&db).and_then(|mut c| store::save_remote(&mut c, &result)).is_err();
+                let _ = app.emit("usage-changed", ());
+            }
+            for agent in pending {
+                failed = true;
+                let mut result = store::Remote::new(agent);
+                result.state = "timeout".into();
+                let _ = store::open(&db).and_then(|mut c| store::save_remote(&mut c, &result));
+            }
+            retry = failed && !retry;
+            last = Instant::now();
+            let _ = export.try_send(());
             busy.store(false, Ordering::Relaxed);
             let _ = app.emit("usage-changed", ());
         }
@@ -453,12 +475,13 @@ fn main() {
             let prefs = settings(&path).map_err(setup_error)?;
             let (tx, rx) = mpsc::channel();
             let busy = Arc::new(AtomicBool::new(false));
-            let show = MenuItem::with_id(app, "show", "展开 / 收起面板", true, None::<&str>)?;
+            let zone = MenuItem::with_id(app, "time-zone", "时区设置", true, None::<&str>)?;
+            let theme = MenuItem::with_id(app, "theme", "深浅模式切换", true, None::<&str>)?;
             let sync = MenuItem::with_id(app, "sync", "立即同步", true, None::<&str>)?;
             let sync_settings =
                 MenuItem::with_id(app, "sync-settings", "同步设置", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show, &sync, &sync_settings, &quit])?;
+            let menu = Menu::with_items(app, &[&sync, &sync_settings, &zone, &theme, &quit])?;
             app.manage(App {
                 db: path.clone(),
                 refresh: tx,

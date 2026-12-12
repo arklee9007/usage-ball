@@ -29,10 +29,12 @@ export function mountDrop(root,surface,resize) {
     const width=level?surface.width:innerWidth
     const extra=Math.max(0,Math.min(amount,width-92))
     const span=92+extra
-    const origin=level?(width-544)/2:0
+    const [ox,oy]=surface.origin
+    const origin=level?(width-544)/2+(left?extension-extra:0):resize
+      ?ox-surface.menuOffset*extra/extension:(left?extension-extra:0)
     drop.style.width=span+'px'
     drop.style.left=origin+'px'
-    drop.style.top=level===2?'60px':'0'
+    drop.style.top=level===2?'60px':oy+'px'
     path.setAttribute('d',outline(extra))
     path.setAttribute('transform',left?'translate('+span+' 0) scale(-1 1)':'')
     const reveal=clamp((extra/extension-.35)/.65)
@@ -55,35 +57,27 @@ export function mountDrop(root,surface,resize) {
   async function animate(open) {
     const from=amount,to=open?extension:0
     const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
-    const duration=reduced?0:left?410:open?310:240
+    const duration=reduced?0:open?310:240
     const nativeMenu=!level&&resize
-    // A menu opening to the right keeps the same native origin. On the
-    // other side move the window in bounded steps so a delayed compositor
-    // frame cannot relocate the entire orb or leave a blank window.
-    if(open&&nativeMenu&&!left)await resize(extension,0)
-    const start=performance.now()
-    const pending=[]
-    let progress=0
+    if(open&&nativeMenu) {
+      await resize(extension,0)
+      await paint()
+    }
+    let last=performance.now(),t=0
     do {
       const now=await paint()
       if(open&&closing)return
-      const t=duration?clamp((now-start)/duration):1
-      const eased=t*t*(3-2*t)
-      progress=left&&!reduced?Math.min(eased,progress+1/21):eased
-      const next=from+(to-from)*progress
-      if(nativeMenu&&left&&open)await resize(next,next)
-      amount=next
+      t=duration?clamp(t+Math.min(32,Math.max(0,now-last))/duration):1
+      last=now
+      amount=from+(to-from)*t*t*(3-2*t)
       draw()
-      if(nativeMenu&&!left)await resize(extension,amount)
-      if(nativeMenu&&left&&!open) {
-        pending.push(amount)
-        if(pending.length>2)await resize(pending.shift(),amount)
-      }
-    }while(progress<1)
+      if(nativeMenu)void resize(extension,amount).catch(console.error)
+    }while(t<1)
     if(!open&&nativeMenu) {
-      if(left) {
-        for(const extent of pending){await paint();await resize(extent,0)}
-      }else await resize(0,0)
+      await paint()
+      await paint()
+      await resize(0,0)
+      await paint()
     }
   }
   return {
@@ -92,7 +86,7 @@ export function mountDrop(root,surface,resize) {
       if(active)return
       active=true
       level=surface.level
-      left=!level&&surface.opensLeft
+      left=surface.opensLeft
       buttons.innerHTML=items.map(([id,label])=>'<button data-command="'+id+'">'+label+'</button>').join('')
       root.dataset.drop=level
       drop.style.opacity=1

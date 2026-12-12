@@ -34,23 +34,13 @@ h3 { margin:18px 0 10px }
 .paint { fill:var(--base) }
 .rim { stroke:var(--edge); stroke-width:1.25; stroke-linecap:round }
 .orb { width:92px; height:92px; border-radius:50% }
-.strip { width:var(--width); height:92px; display:grid; grid-template-columns:repeat(3,1fr); padding:0 6%; align-items:center }
+.strip { width:var(--width); height:92px; display:grid; grid-template-columns:repeat(3,1fr); padding:0 calc(var(--width) * .06); align-items:center }
 .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0; height:100% }
 .slot { display:grid; justify-items:center; align-content:center; gap:1px }
 .slot strong { font-size:16px; line-height:19px; letter-spacing:-.025em }
-.slot small { font-size:12px; line-height:16px; color:var(--muted) }
-.meter { display:grid; place-items:center; width:40px; height:40px; border-radius:50%; margin-bottom:2px; background:black; color:white }
-[data-theme=light] .strip .meter { background:white; color:black }
-[data-level="1"] .slot {
-  grid-template-columns:auto auto;
-  justify-content:center;
-  gap:4px 3px;
-  padding-top:2px;
-}
-[data-level="1"] .meter { grid-column:1/-1; margin:0; width:42px; height:42px }
-[data-level="1"] .slot strong { font-size:13px; line-height:16px }
-[data-level="1"] .slot small { font-size:11px; line-height:16px; white-space:nowrap }
-[data-level="1"] .pair { border-radius:46px }
+.slot small { font-size:12px; line-height:16px; white-space:nowrap; color:var(--muted) }
+.meter { display:grid; place-items:center; width:40px; height:40px; border-radius:50%; margin-bottom:2px; background:transparent; color:inherit }
+.pair { border-radius:46px }
 #app[data-edge] * { cursor:inherit }
 #app[data-edge=w],#app[data-edge=e] { cursor:ew-resize }
 #app[data-edge=s] { cursor:ns-resize }
@@ -96,9 +86,9 @@ nav [aria-current],.activity-switch [aria-pressed=true] { background:var(--hover
 .select-trigger { padding:3px 10px; color:var(--active); min-height:26px; max-width:min(360px,42vw) }
 .select-trigger span,.picker button,dd,.metric strong,td,td small { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 .select-trigger .icon { width:14px; flex:none }
-.picker { position:absolute; z-index:4; background:#0b0b0c; color:#fff; border:1px solid #ffffffb3; border-radius:14px; box-shadow:0 12px 32px #0005; padding:5px; max-width:65vw; max-height:225px; scrollbar-color:#555 transparent }
+.picker { position:absolute; z-index:4; background:var(--base); color:var(--active); border:1px solid var(--edge); border-radius:14px; box-shadow:0 12px 32px #0005; padding:5px; max-width:65vw; max-height:225px; scrollbar-color:var(--muted) transparent }
 .picker button { display:block; text-align:left; width:100%; padding:9px 13px; border-radius:9px; font-size:13px }
-.picker button:hover,.picker button:focus { background:#303136 }
+.picker button:hover,.picker button:focus { background:var(--hover) }
 .picker [aria-selected=true]::after { content:'✓'; float:right; margin-left:12px }
 dl,.metrics,.quota-grid { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr) }
 dl>div+div,.metric+.metric,.window-quota+.window-quota { border-left:1px solid var(--line); padding-left:16px }
@@ -163,8 +153,8 @@ footer { padding:0 7px }
 }
 @media(max-width:760px) {
   .panel { padding:0 12px }
-  .strip { padding:0 5% }
-  .slot small { white-space:nowrap }
+
+
   .metric strong { font-size:15px }
   .metric+.metric { padding-left:7px }
   .metric { padding-right:6px }

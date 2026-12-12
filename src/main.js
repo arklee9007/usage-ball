@@ -8,12 +8,12 @@ import { installResize, preferredSize } from './resize.js'
 import './style.css'
 const container=document.querySelector('#app')
 const native=Boolean(window.__TAURI_INTERNALS__)
-const agents=[['claude','Claude Code'],['agy','反重力'],['codex','Codex']]
+const agents=[['codex','Codex'],['agy','Antigravity'],['claude','Claude']]
 const panel=()=>surface.level===2
 const badge=key=>'<span class="logo '+key+'" aria-hidden="true"></span>'
 const tabs = [['quota','额度'],['history','消耗历史'],['projects','项目快照'],['sync','同步设置']]
 const states = {
-  online: '已同步', offline: '离线 · 使用上次同步', missing: '找不到本机 CLI',
+  timeout:'同步超时 · 使用上次同步', online: '已同步', offline: '离线 · 使用上次同步', missing: '找不到本机 CLI',
   'signed-out': '未登录', 'identity-unknown': '登录账号无法确认',
   changed: '账号已切换，等待重试', pending: '等待同步', placeholder: '未登录',
   historical: '历史账号 · 本机记录',
@@ -32,12 +32,29 @@ const short = (n) => {
 }
 const cost = (s) => s?.cost == null ? '—' : 'US$' + money.format(s.cost) + (s.priced < s.rows ? ' *' : '')
 const agyCostExplanation = '订阅额度没有统一 Token 单价。* 表示按有参考单价的记录换算 API 等值，可能只覆盖部分用量。实际账单以订阅为准。— 表示暂无可估算的记录。'
-const time = (seconds) => seconds ? new Date(seconds*1000).toLocaleString('zh-CN', {
-  month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false,
-}).replaceAll('/','-') : '—'
+const zones=[['','跟随系统'],['Asia/Shanghai','北京时间'],['Asia/Tokyo','东京'],['America/New_York','纽约'],['America/Los_Angeles','洛杉矶'],['Europe/London','伦敦'],['UTC','UTC']]
+const zone=()=>prefs.timeZone||undefined
+let formatZone, calendar, clock
+function dateFormats() {
+  if(!calendar||formatZone!==zone()) {
+    formatZone=zone()
+    calendar=new Intl.DateTimeFormat('sv-SE',{timeZone:formatZone})
+    clock=new Intl.DateTimeFormat('zh-CN',{
+      timeZone:formatZone,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false,
+    })
+  }
+}
+function today() {
+  dateFormats()
+  return new Date(calendar.format(Date.now())+'T12:00:00')
+}
+function time(seconds) {
+  dateFormats()
+  return seconds?clock.format(seconds*1000).replaceAll('/','-'):'—'
+}
 const pct = (n) => n == null ? '—' : n > 0 && n < 1 ? '<1%' : Math.round(n) + '%'
 const metric = (stat, identified) => identified && (prefs.agent !== 'agy' || stat?.rows) ? short(stat?.tokens) : '—'
-let prefs = {theme:'dark',agent:'codex',group:0,pinned:true,syncHours:3,syncOnStart:true}
+let prefs = {theme:'dark',agent:'codex',group:0,pinned:true,syncMinutes:15,timeZone:'',syncOnStart:true}
 let view = {}
 let flags = {busy:false,autostart:false}
 let tab = 'quota'
@@ -71,7 +88,7 @@ function stats(items) {
     '<div class="metric"'+(title?' title="'+safe(title)+'"':'')+'><span>'+safe(label)+'</span><strong>'+safe(value)+'</strong></div>').join('')+'</div>'
 }
 const dayKey = (d) => [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')
-function lastDays(count, end = new Date()) {
+function lastDays(count, end = today()) {
   return Array.from({length:count}, (_,i) => {
     const day = new Date(end.getFullYear(),end.getMonth(),end.getDate()-count+i+1,12)
     const id = dayKey(day)
@@ -79,7 +96,7 @@ function lastDays(count, end = new Date()) {
   })
 }
 function naturalWeeks(count) {
-  const sunday = new Date()
+  const sunday = today()
   sunday.setDate(sunday.getDate() + (7 - sunday.getDay()) % 7)
   const days = lastDays(count * 7, sunday)
   return Array.from({length:count}, (_,i) => {
@@ -180,10 +197,10 @@ function membershipCard() {
     '<div class="member-plan"><dt>会员套餐</dt><dd title="'+safe(plan)+'">'+safe(plan)+'</dd></div>'+
     '<div class="member-date"><dt>'+dateLabel+'</dt><dd>'+dateValue+'</dd></div></dl>'+resetLine+
     (view.historical?'<p class="hint cached-quota">历史额度 · '+(view.quotaAt?'上次同步 '+safe(quotaSample()):'暂无同步记录')+'</p>':'')+
-    (prefs.agent==='agy'?'<p class="hint">选择要查看的账号。要跟随新的登录，先在反重力 CLI 换号，再点「立即同步」。</p>':'')+'</section>'
+    (prefs.agent==='agy'?'<p class="hint">选择要查看的账号。要跟随新的登录，先在Antigravity CLI 换号，再点「立即同步」。</p>':'')+'</section>'
 }
 function overview() {
-  if (prefs.agent === 'claude') return '<section class="glass empty"><h2>Claude Code</h2><p>未登录 · 暂无额度数据</p></section>'
+  if (prefs.agent === 'claude') return '<section class="glass empty"><h2>Claude</h2><p>未登录 · 暂无额度数据</p></section>'
   const provider = agents.find(a=>a[0]===prefs.agent)
   const quota = preferredBucket()
   const id = view.identity
@@ -247,12 +264,13 @@ function sync() {
     : '其他设备为官方累计 Token 减去同步时同账号的本机累计 Token。'
   const items=[
     ['本机记录',view.localAt ? time(view.localAt)+(view.localSourceErrors?' · '+view.localSourceErrors+' 个来源待重试':''):'等待扫描'],
-    ['额度校准',quotaSample()],['最近尝试',time(view.attemptedAt)],
+    ['上次成功',quotaSample()],['最近尝试',time(view.attemptedAt)],
   ]
   return '<section class="glass sync"><div class="section-title"><h2>同步设置</h2><button data-action="sync" '+(flags.busy?'disabled':'')+
     '>'+(flags.busy?'同步中…':'立即同步')+'</button></div>'+
     '<div class="setup sync-schedule">'+
-    picker('sync-hours','同步间隔',[['1','1 小时'],['3','3 小时'],['6','6 小时'],['12','12 小时'],['24','每天一次']],String(prefs.syncHours))+
+    picker('sync-minutes','同步间隔',[1,5,15,60,180,360,720,1440].map(m=>[String(m),m<60?m+' 分钟':m===1440?'每天':m/60+' 小时']),String(prefs.syncMinutes))+
+    picker('time-zone','时区',zones,prefs.timeZone)+
     '<label class="switch"><input type="checkbox" role="switch" id="sync-on-start" '+(prefs.syncOnStart?'checked':'')+
     '><span>启动时同步</span></label></div>'+
     '<label class="setup startup-setting" for="startup"><span>开机启动</span><input type="checkbox" role="switch" id="startup" '+
@@ -282,6 +300,7 @@ const icon=name=>'<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path
 function countdown(reset) {
   const seconds=reset-Date.now()/1000
   if(!(seconds>0)) return '—'
+  if(seconds<=60)return Math.ceil(seconds)+'秒'
   const m=Math.ceil(seconds/60), h=Math.floor(m/60)
   if(h>=24) return Math.floor(h/24)+'天'+h%24+'小时'
   return (h?h+'小时':'')+m%60+'分'
@@ -311,7 +330,7 @@ function renderMeters(){
 }
 setInterval(()=>{
   for(const item of container.querySelectorAll('[data-reset]')) item.textContent=countdown(Number(item.dataset.reset))
-},15000)
+},1000)
 
 const lists=new Map()
 function picker(id,label,items,value) {
@@ -339,6 +358,7 @@ function closePicker() {
   activePicker=null
   menu.hidden=true
   menu.replaceChildren()
+  if(deferredRender&&!pressing)endPress()
 }
 function openPicker(button) {
   if(activePicker===button.id){closePicker();return}
@@ -357,7 +377,7 @@ function openPicker(button) {
 }
 function render() {
   // Keep both the menu and its anchor intact during live updates.
-  if(activePicker || gesture) return
+  if(activePicker || gesture){deferredRender=true;return}
   // A live update must not replace the pressed button before its click fires.
   if(pressing){deferredRender=true;return}
   document.documentElement.dataset.theme=prefs.theme
@@ -377,7 +397,7 @@ function render() {
     '</div></header><div class="inset"></div><nav aria-label="面板导航">'+
     tabs.map(([key,label])=>'<button data-tab="'+key+'" '+(tab===key?'aria-current="page"':'')+'>'+label+'</button>').join('')+
     '<span class="provider">'+badge(prefs.agent)+agents.find(a=>a[0]===prefs.agent)[1]+'</span></nav>'+
-    '<div class="body">'+membershipCard()+weeklySummary()+body()+'</div><footer><span>额度更新于 '+safe(quotaSample())+
+    '<div class="body">'+membershipCard()+weeklySummary()+body()+'</div><footer><span>上次成功同步 '+safe(quotaSample())+
     '</span><span role="status">'+safe(error||(flags.busy?'同步中…':states[view.state]??'等待同步'))+'</span></footer>'
   main.querySelector('.body').scrollTop=scroll
   const wrap=main.querySelector('.table-wrap')
@@ -404,11 +424,11 @@ async function load() {
     if(next)lastAgyLogin=next
     prefs=result.settings
     current=Object.fromEntries(agents.map(([key],i)=>[key,result.current[i]]))
-    if(fullView) {view=result.view}
+    if(fullView||!view.identity)view=result.view
     if(startupSaving)result.autostart=flags.autostart
     flags=result
     error=''
-  }catch(e){error='读取用量记录失败';console.error(e)}
+  }catch(e){flags.busy=false;error='读取用量记录失败';console.error(e)}
   render()
 }
 async function update(change) {
@@ -439,13 +459,15 @@ function go(level) {
   surface.go(level)
   if(level===2) {
     render()
-    void load()
   }
 }
+container.addEventListener('settled',()=>{
+  if(panel())void load()
+})
 const scrollTop=()=> {const body=container.querySelector('.body');if(body)body.scrollTop=0}
-async function schedule(hours=prefs.syncHours,onStart=prefs.syncOnStart) {
+async function schedule(minutes=prefs.syncMinutes,onStart=prefs.syncOnStart,timeZone=prefs.timeZone) {
   try {
-    if(native)await invoke('sync_settings',{hours,onStart})
+    if(native)await invoke('sync_settings',{minutes,onStart,timeZone})
     await load()
   }catch{error='保存同步设置失败';render()}
 }
@@ -459,7 +481,8 @@ async function choose(id,value) {
     scrollTop()
   }
   if(id==='history-range'){historyRange=value;render()}
-  if(id==='sync-hours')await schedule(Number(value))
+  if(id==='sync-minutes')await schedule(Number(value))
+  if(id==='time-zone')await schedule(undefined,undefined,value)
 }
 window.addEventListener('pointerdown',ev=>{
   skipBlank=false
@@ -501,7 +524,7 @@ container.addEventListener('click',async ev=>{
     if(cmd==='theme')void update({theme:prefs.theme==='dark'?'light':'dark'})
     await drop.close()
     if(cmd==='quit'&&native)await invoke('quit_ball')
-    if(cmd==='show'||cmd==='sync-settings')action(cmd)
+    if(cmd==='time-zone'||cmd==='sync-settings')action(cmd)
     if(cmd==='sync')await syncNow()
     return
   }
@@ -538,13 +561,15 @@ async function syncNow() {
   if(!native)return
   try {
     if(prefs.agent==='agy')selectedAccounts.delete('agy')
+    flags.busy=true
+    render()
     await invoke('refresh_quota')
     await load()
-  } catch {error='发起同步失败';render()}
+  } catch {flags.busy=false;error='发起同步失败';render()}
 }
 container.addEventListener('change',async ev=>{
   const el=ev.target
-  if(el.id==='sync-on-start')await schedule(prefs.syncHours,el.checked)
+  if(el.id==='sync-on-start')await schedule(prefs.syncMinutes,el.checked)
   if(el.id==='startup'&&native) {
     startupSaving=true
     el.disabled=true
@@ -595,7 +620,7 @@ window.addEventListener('pointermove',ev=>{
 function endPress(){
   gesture=null
   pressing=false
-  if(deferredRender){
+  if(deferredRender&&!activePicker){
     deferredRender=false
     setTimeout(render,0)
   }
@@ -608,24 +633,31 @@ window.addEventListener('contextmenu',ev=>{
   if(resizing()||gesture||surface.level<0||!container.hasAttribute('data-rest'))return
   delete container.dataset.edge
   void drop.open([
-    ['show',panel()?'收起面板':'展开面板'],['sync',icon('sync')+'立即同步'],
-    ['sync-settings','同步设置'],['theme',prefs.theme==='dark'?icon('light')+'浅色模式':icon('dark')+'深色模式'],
+    ['sync',icon('sync')+'立即同步'],
+    ['sync-settings','同步设置'],['time-zone','时区设置'],['theme',prefs.theme==='dark'?icon('light')+'浅色模式':icon('dark')+'深色模式'],
     ['quit','退出']
   ])
 })
+let dockLevel=0
 function action(name) {
   if(name==='outside'){closePicker();void drop.close();return}
-  if(name==='reveal'&&surface.level<0)go(0)
-  if(name==='tuck'&&surface.level===0&&!gesture&&!drop.active)go(-1)
+  if(name==='reveal'&&surface.level<0)go(dockLevel)
+  if(name==='tuck'&&surface.level>=0&&!gesture&&!drop.active&&!activePicker&&!resizing()&&container.hasAttribute('data-rest')){
+    dockLevel=surface.level
+    go(-1)
+  }
   if(name==='show')go(panel()?0:2)
   if(name==='restore'&&surface.level<0)go(0)
   if(name==='close')go(0)
-  if(name==='sync-settings'){
+  if(name==='theme')void update({theme:prefs.theme==='dark'?'light':'dark'})
+  if(name==='sync-settings'||name==='time-zone'){
     closePicker()
     tab='sync'
     go(2)
     render()
-    scrollTop()
+    const field=document.getElementById(name==='time-zone'?'time-zone':'sync-minutes')
+    field?.scrollIntoView({block:'center'})
+    field?.focus({preventScroll:true})
   }
 }
 if(native) {

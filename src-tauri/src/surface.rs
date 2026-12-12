@@ -37,20 +37,27 @@ pub struct View {
     width: f64,
     height: f64,
     opens_left: bool,
+    offset: [f64; 2],
+    menu_offset: f64,
 }
 
 impl Layout {
     fn view(self) -> View {
         let [l, t, r, b] = self.area;
+        let width = self.preferred[0].max(WIDTH).min((r - l) as f64 / self.scale);
+        let height = self.preferred[1].max(HEIGHT).min((b - t) as f64 / self.scale);
+        let [x, y] = self.anchor;
+        let d = self.px(BALL);
+        let extra = self.px(width) - d;
+        let opens_left = x - l >= extra || (r - x - d < extra && x - l >= r - x - d);
+        let offset = |delta: i32| {
+            let origin = if opens_left { x - delta } else { x };
+            (x - origin.clamp(l, (r - d - delta).max(l))) as f64 / self.scale
+        };
         View {
-            side: self.side,
-            width: self.preferred[0]
-                .max(WIDTH)
-                .min((r - l) as f64 / self.scale),
-            height: self.preferred[1]
-                .max(HEIGHT)
-                .min((b - t) as f64 / self.scale),
-            opens_left: self.anchor[0] - l > r - self.anchor[0] - self.px(BALL),
+            side: self.side, width, height, opens_left,
+            offset: [offset(extra), (y - y.min(b - self.px(height))) as f64 / self.scale],
+            menu_offset: offset(self.px(452.)),
         }
     }
 
@@ -74,7 +81,7 @@ impl Layout {
         let h = self
             .px(BALL + (view.height - BALL) * (self.progress - 1.).clamp(0., 1.))
             .min(b - t);
-        [(x - (w - d) / 2).clamp(l, r - w), y.clamp(t, b - h), w, h]
+        [(if view.opens_left { x - (w - d) } else { x }).clamp(l, r - w), y.clamp(t, b - h), w, h]
     }
 
     // Keep the opposite edge still. If space runs out, slide the view
@@ -96,7 +103,7 @@ impl Layout {
             let y = if top { y + old_height - height } else { y };
             let start = if left { x + old_width - width } else { x };
             self.anchor = [
-                start.clamp(l, r - width) + (width - self.px(BALL)) / 2,
+                start.clamp(l, r - width) + width - self.px(BALL),
                 y.clamp(t, b - height),
             ];
         }
@@ -105,6 +112,12 @@ impl Layout {
 
     fn apply(self, w: &WebviewWindow) -> store::Result<()> {
         let [x, y, width, height] = self.bounds();
+        // Keep one WebView at dashboard size. The outer window clips it to
+        // the resting stage, so an old texture cannot move with its left edge.
+        let mut canvas = self;
+        canvas.progress = 2.;
+        canvas.menu = 0.;
+        let [cx, cy, cw, ch] = canvas.bounds();
         drag::request_size(width, height);
         if unsafe {
             SetWindowPos(
@@ -120,42 +133,52 @@ impl Layout {
         {
             return Err(std::io::Error::last_os_error().into());
         }
+        w.with_webview(move |web| unsafe {
+            let controller = web.controller();
+            let mut child = Default::default();
+            let mut rect = Default::default();
+            if controller.ParentWindow(&mut child).is_ok() && controller.Bounds(&mut rect).is_ok() {
+                rect.left = 0;
+                rect.top = 0;
+                rect.right = cw;
+                rect.bottom = ch;
+                let _ = controller.SetBounds(rect);
+                SetWindowPos(child.0, std::ptr::null_mut(), cx-x, cy-y, cw, ch,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        })?;
         Ok(())
     }
 
-    fn snap(&mut self, dragged: bool) {
+    fn drop_at(&mut self, px: i32, py: i32) {
         let [l, t, r, b] = self.area;
+        let [_, _, width, height] = self.bounds();
         let d = self.px(BALL);
-        let [mut x, mut y] = self.anchor;
-        self.side = None;
-        if dragged && self.progress == 0. {
-            if let Some((_, edge)) = [
-                (x - l, "left"),
-                (r - x - d, "right"),
-                (y - t, "top"),
-                (b - y - d, "bottom"),
-            ]
-            .into_iter()
-            .min_by_key(|g| g.0)
-            .filter(|g| g.0 <= self.px(9.))
-            {
-                self.side = Some(edge);
-                match edge {
-                    "left" => x = l,
-                    "right" => x = r - d,
-                    "top" => y = t,
-                    _ => y = b - d,
-                }
-            }
-        }
-        self.anchor = [x.clamp(l, (r - d).max(l)), y.clamp(t, (b - d).max(t))];
+        let x = px.clamp(l, r - width);
+        let y = py.clamp(t, b - height);
+        let nearest = [(x-l, "left"), (r-x-width, "right"), (y-t, "top"), (b-y-height, "bottom")]
+            .into_iter().min_by_key(|g| g.0).filter(|g| g.0 <= self.px(9.));
+        self.side = nearest.map(|(_, side)| side);
+        self.anchor = [
+            match self.side {
+                Some("left") => l,
+                Some("right") => r - d,
+                _ => x + width - d,
+            },
+            match self.side {
+                Some("top") => t,
+                Some("bottom") => b - d,
+                _ => y,
+            },
+        ];
     }
 
     fn hit(self, x: f64, y: f64, width: f64, height: f64) -> bool {
         let mut dx = (x - width / 2.).abs();
         let mut dy = (y - height / 2.).abs();
         if self.menu > 0. {
-            let u = if self.view().opens_left { width - x } else { x };
+            let offset = self.view().menu_offset * (1. - self.reveal / self.menu);
+            let u = if self.view().opens_left { width - x - (self.menu - self.reveal - offset) } else { x - offset };
             let end = (u - (BALL + self.reveal - 25.)).max(0.);
             return (u - 46.).powi(2) + dy * dy <= 46. * 46.
                 || (u >= 80. && end * end + dy * dy <= 25. * 25.);
@@ -191,12 +214,15 @@ pub fn show(w: &WebviewWindow) -> store::Result<()> {
 }
 
 #[tauri::command]
-pub fn layout(state: State<'_, App>, preferred: Option<[f64; 2]>) -> Result<View, String> {
+pub fn layout(window: WebviewWindow, state: State<'_, App>, preferred: Option<[f64; 2]>) -> Result<View, String> {
     let mut s = state.surface.lock().map_err(message)?;
     if let Some(size) = preferred {
         s.preferred = size;
     }
-    Ok(s.view())
+    let next = *s;
+    drop(s);
+    next.apply(&window).map_err(message)?;
+    Ok(next.view())
 }
 
 #[tauri::command]
@@ -254,22 +280,7 @@ fn finish_drag(w: &WebviewWindow) -> store::Result<()> {
     next.area = work_area(w)?;
     let ratio = w.scale_factor()? / next.scale;
     next.scale *= ratio;
-    let [x, y] = next.anchor;
-    next.anchor = [
-        p.x + ((x - left) as f64 * ratio).round() as i32,
-        p.y + ((y - top) as f64 * ratio).round() as i32,
-    ];
-    next.snap(true);
-    // Keep an expanded view at its drop point, even if the orb was near an edge.
-    if next.progress > 0. {
-        let [l, t, r, b] = next.area;
-        let [_, _, width, height] = next.bounds();
-        let d = next.px(BALL);
-        next.anchor = [
-            p.x.clamp(l, r - width) + (width - d) / 2,
-            p.y.clamp(t, b - height),
-        ];
-    }
+    next.drop_at(p.x, p.y);
     next.apply(w)?;
     *app.surface.lock().map_err(message)? = next;
     w.emit("surface-layout", next.view())?;
@@ -290,7 +301,10 @@ pub fn start(w: &WebviewWindow, saved: Option<[i32; 2]>) -> store::Result<()> {
     let [_, _, r, b] = initial.area;
     let margin = initial.px(BALL + 24.);
     initial.anchor = saved.unwrap_or([r - margin, b - margin]);
-    initial.snap(false);
+    let [l, t, _, _] = initial.area;
+    let d = initial.px(BALL);
+    initial.anchor[0] = initial.anchor[0].clamp(l, r-d);
+    initial.anchor[1] = initial.anchor[1].clamp(t, b-d);
     drag::install(w, initial.bounds())?;
     initial.apply(w)?;
     *w.state::<App>().surface.lock().map_err(message)? = initial;
@@ -335,7 +349,7 @@ pub fn start(w: &WebviewWindow, saved: Option<[i32; 2]>) -> store::Result<()> {
             if ignored == inside && w.set_ignore_cursor_events(!inside).is_ok() {
                 ignored = !inside;
             }
-            if s.side.is_none() || s.progress > 0. || s.menu > 0. {
+            if s.side.is_none() || s.menu > 0. {
                 outside_since = None;
                 hovering = false;
             } else if s.progress == -1. {
@@ -344,7 +358,7 @@ pub fn start(w: &WebviewWindow, saved: Option<[i32; 2]>) -> store::Result<()> {
                 }
                 hovering = inside;
                 outside_since = None;
-            } else if s.progress == 0. && !inside {
+            } else if s.progress >= 0. && !inside {
                 if outside_since.get_or_insert_with(Instant::now).elapsed()
                     >= Duration::from_millis(220)
                 {
@@ -391,7 +405,7 @@ mod tests {
     #[test]
     fn resize_floor_shared_width_and_dock() {
         let mut s = screen();
-        s.anchor = [750, 100];
+        s.anchor = [1100, 100];
         s.progress = 1.;
         let [x, _, w, _] = s.bounds();
         s = s.resized([800., 650.], true, false);
@@ -404,7 +418,7 @@ mod tests {
         assert_eq!(s.bounds()[2..], [1025, 115]);
         s.progress = 0.;
         s.anchor = [0, 100];
-        s.snap(true);
+        s.drop_at(s.anchor[0], s.anchor[1]);
         s.progress = 2.;
         s = s.resized([300., 200.], false, false);
         assert_eq!(s.bounds(), [0, 100, 860, 625]);
@@ -444,6 +458,32 @@ mod tests {
     }
 
     #[test]
+    fn expanded_dock_and_direction() {
+        for progress in [1., 2.] {
+            let mut s = screen();
+            s.progress = progress;
+            let [_, _, w, h] = s.bounds();
+            for (x, y, side) in [(4,100,"left"),(1920-w-5,100,"right"),(200,2,"top"),(200,1030-h-3,"bottom")] {
+                s.drop_at(x,y);
+                assert_eq!(s.side, Some(side));
+                assert_eq!(s.view().opens_left, side != "left");
+                let expanded = s.bounds();
+                s.progress = -1.;
+                let [tx,ty,_,_] = s.bounds();
+                assert_eq!([tx,ty], s.anchor);
+                s.progress = progress;
+                assert_eq!(s.bounds(), expanded);
+            }
+            s.drop_at(200,100);
+            assert_eq!(s.side, None);
+            assert_eq!(s.bounds(), [200,100,w,h]);
+        }
+        let mut s = screen();
+        s.anchor = [800,100];
+        assert!(s.view().opens_left);
+    }
+
+    #[test]
     fn hit_and_dock() {
         for (edge, anchor, point) in [
             ("left", [0, 400], [4., 46.]),
@@ -453,7 +493,7 @@ mod tests {
         ] {
             let mut s = screen();
             s.anchor = anchor;
-            s.snap(true);
+            s.drop_at(s.anchor[0], s.anchor[1]);
             assert_eq!(s.side, Some(edge));
             s.progress = -1.;
             assert!(s.hit(point[0], point[1], 92., 92.));
@@ -466,7 +506,7 @@ mod tests {
                 assert_eq!(s.side, Some(edge));
             }
             s.anchor = [300, 400];
-            s.snap(true);
+            s.drop_at(s.anchor[0], s.anchor[1]);
             assert!(s.side.is_none());
         }
     }

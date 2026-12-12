@@ -74,7 +74,8 @@ pub struct Settings {
     pub group: usize,
     pub pinned: bool,
     pub position: Option<[i32; 2]>,
-    pub sync_hours: u64,
+    pub sync_minutes: u64,
+    pub time_zone: String,
     pub sync_on_start: bool,
 }
 
@@ -86,7 +87,8 @@ impl Default for Settings {
             group: 0,
             pinned: true,
             position: None,
-            sync_hours: 3,
+            sync_minutes: 15,
+            time_zone: String::new(),
             sync_on_start: true,
         }
     }
@@ -207,8 +209,8 @@ pub fn save_remote(c: &mut Connection, r: &Remote) -> Result<()> {
     }
     let mut active = r.clone();
     if active.identity.is_none()
-        && active.agent == "codex"
-        && matches!(active.state.as_str(), "offline" | "missing")
+        && (active.agent == "codex" || active.state == "timeout" || active.state == "offline")
+        && matches!(active.state.as_str(), "offline" | "missing" | "timeout")
     {
         active.identity = previous.and_then(|p| p.identity);
     }
@@ -457,7 +459,12 @@ pub fn view(
     let (quota_at, buckets) = get::<(i64, Vec<Bucket>)>(c, &format!("quota/{agent}/{account}"))
         .map_or((None, vec![]), |(ts, b)| (Some(ts), b));
     let quota_corrected = get(c, &format!("quota-corrected/{agent}/{account}")).unwrap_or(false);
-    let local = Local::now().date_naive();
+    let zone = get::<Settings>(c, "settings").and_then(|s| s.time_zone.parse::<chrono_tz::Tz>().ok());
+    let calendar_day = |dt: chrono::DateTime<Utc>| match zone {
+        Some(z) => dt.with_timezone(&z).date_naive(),
+        None => dt.with_timezone(&Local).date_naive(),
+    };
+    let local = calendar_day(Utc::now());
     let cutoff = local - Duration::days(29);
     let monday = local - Duration::days(i64::from(local.weekday().num_days_from_monday()));
     let mut today = Stats::default();
@@ -514,10 +521,10 @@ pub fn view(
             if effective != account || account.is_empty() {
                 continue;
             }
-            let Some(dt) = Local.timestamp_opt(ts, 0).single() else {
+            let Some(dt) = Utc.timestamp_opt(ts, 0).single() else {
                 continue;
             };
-            let day = dt.date_naive();
+            let day = calendar_day(dt);
             if first_recorded_day != Some(day) {
                 recorded_days += 1;
             }
@@ -782,12 +789,17 @@ mod tests {
             &serde_json::json!({"theme":"light","pinned":false}),
         )
         .unwrap();
-        update_settings(&mut c, |p| p.sync_hours = 6).unwrap();
+        assert_eq!(get::<Settings>(&c, "settings").unwrap().sync_minutes, 15);
+        update_settings(&mut c, |p| {
+            p.sync_minutes = 360;
+            p.time_zone = "Asia/Shanghai".into();
+        }).unwrap();
         update_settings(&mut c, |p| p.position = Some([300, 400])).unwrap();
         let prefs: Settings = get(&c, "settings").unwrap();
         assert_eq!(prefs.theme, "light");
         assert!(!prefs.pinned);
-        assert_eq!(prefs.sync_hours, 6);
+        assert_eq!(prefs.sync_minutes, 360);
+        assert_eq!(prefs.time_zone, "Asia/Shanghai");
         assert!(prefs.sync_on_start);
         assert_eq!(prefs.position, Some([300, 400]));
     }

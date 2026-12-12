@@ -51,7 +51,7 @@ export function installResize(root,surface,canStart,apply) {
   }
   function hover(ev) {
     const edge=canStart()&&surface.level>0&&root.hasAttribute('data-rest')
-      ?edgeAt(ev.clientX,ev.clientY,surface.width,surface.level===1?92:surface.height,surface.level===2):''
+      ?edgeAt(ev.clientX,ev.clientY-(surface.level===1?surface.origin[1]:0),surface.width,surface.level===1?92:surface.height,surface.level===2):''
     if(edge)root.dataset.edge=edge
     else delete root.dataset.edge
     return edge

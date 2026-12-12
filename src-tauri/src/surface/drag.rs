@@ -50,6 +50,9 @@ unsafe extern "system" fn handle(
     _: usize,
 ) -> LRESULT {
     match msg {
+        // Wry normally resizes its child to the client rect on WM_SIZE.
+        // Layout::apply positions the full canvas independently of that clip.
+        WM_SIZE if REQUESTED_SIZE.load(Ordering::Acquire) != 0 => return 0,
         WM_WINDOWPOSCHANGING => {
             let result = DefSubclassProc(hwnd, msg, wp, lp);
             let size = REQUESTED_SIZE.load(Ordering::Acquire);

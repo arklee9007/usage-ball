@@ -21,7 +21,7 @@ pub fn export(c: &Connection) -> store::Result<()> {
     fs::create_dir_all(&dir)?;
     let prefs: store::Settings = store::get(c, "settings").unwrap_or_default();
     let data = json!({"version":1,"exportedAt":chrono::Utc::now().timestamp(),
-        "staleAfterSeconds":prefs.sync_hours.clamp(1,24)*7200,
+        "staleAfterSeconds":prefs.sync_minutes.clamp(1,1440)*120,
         "providers":{"codex":provider(c,"codex"),"agy":provider(c,"agy"),
           "claude":{"state":"unsupported","loggedIn":false,"account":null,"updatedAt":null,"short":null,"weekly":null}}});
     let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
