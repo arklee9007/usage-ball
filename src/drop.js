@@ -29,7 +29,7 @@ export function mountDrop(root,surface,resize) {
     const width=level?surface.width:innerWidth
     const extra=Math.max(0,Math.min(amount,width-92))
     const span=92+extra
-    const origin=level?(width-544)/2:left?width-span:0
+    const origin=level?(width-544)/2:0
     drop.style.width=span+'px'
     drop.style.left=origin+'px'
     drop.style.top=level===2?'60px':'0'
@@ -54,28 +54,36 @@ export function mountDrop(root,surface,resize) {
   const paint=()=>new Promise(resolve=>requestAnimationFrame(resolve))
   async function animate(open) {
     const from=amount,to=open?extension:0
-    const duration=matchMedia('(prefers-reduced-motion: reduce)').matches?0:open?310:240
-    // The compositor presents the WebView and its HWND asynchronously.
-    // Reserve the menu bounds once, anchor the orb to the same screen edge,
-    // and animate only the SVG. Update hit testing as the path grows.
+    const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
+    const duration=reduced?0:left?410:open?310:240
     const nativeMenu=!level&&resize
-    if(open&&nativeMenu) {
-      await resize(extension,0)
-      await paint()
-    }
+    // A menu opening to the right keeps the same native origin. On the
+    // other side move the window in bounded steps so a delayed compositor
+    // frame cannot relocate the entire orb or leave a blank window.
+    if(open&&nativeMenu&&!left)await resize(extension,0)
     const start=performance.now()
-    let t=0
+    const pending=[]
+    let progress=0
     do {
       const now=await paint()
       if(open&&closing)return
-      t=duration?clamp((now-start)/duration):1
-      amount=from+(to-from)*t*t*(3-2*t)
+      const t=duration?clamp((now-start)/duration):1
+      const eased=t*t*(3-2*t)
+      progress=left&&!reduced?Math.min(eased,progress+1/21):eased
+      const next=from+(to-from)*progress
+      if(nativeMenu&&left&&open)await resize(next,next)
+      amount=next
       draw()
-      if(nativeMenu)await resize(extension,amount)
-    }while(t<1)
+      if(nativeMenu&&!left)await resize(extension,amount)
+      if(nativeMenu&&left&&!open) {
+        pending.push(amount)
+        if(pending.length>2)await resize(pending.shift(),amount)
+      }
+    }while(progress<1)
     if(!open&&nativeMenu) {
-      await paint()
-      await resize(0,0)
+      if(left) {
+        for(const extent of pending){await paint();await resize(extent,0)}
+      }else await resize(0,0)
     }
   }
   return {
