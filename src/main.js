@@ -33,6 +33,11 @@ const short = (n) => {
 const cost = (s) => s?.cost == null ? '—' : 'US$' + money.format(s.cost) + (s.priced < s.rows ? ' *' : '')
 const agyCostExplanation = '订阅额度没有统一 Token 单价。* 表示按有参考单价的记录换算 API 等值，可能只覆盖部分用量。实际账单以订阅为准。— 表示暂无可估算的记录。'
 const zones=[['','跟随系统'],['Asia/Shanghai','北京时间'],['Asia/Tokyo','东京'],['America/New_York','纽约'],['America/Los_Angeles','洛杉矶'],['Europe/London','伦敦'],['UTC','UTC']]
+const quickZones=zones.filter(([id])=>id!=='UTC')
+const zoneLabel=()=> '时区（'+(zones.find(([id])=>id===prefs.timeZone)??zones[0])[1].replace('跟随','').replace('时间','')+'）'
+let expandedDock=localStorage.getItem('usage-ball.expanded-dock')!=='false'
+const dockLabel=()=>expandedDock?'吸附开':'吸附关'
+let hideEmail=localStorage.getItem('usage-ball.hide-email')==='true'
 const zone=()=>prefs.timeZone||undefined
 let formatZone, calendar, clock
 function dateFormats() {
@@ -170,15 +175,16 @@ function historyPreview() {
     ['今天',metric(view.today,view.identity)],['30 天',metric(view.last30,view.identity)],['累计',metric(view.total,view.identity)],
   ])+'<div class="bars" role="img" aria-label="最近 21 天用量">'+points.map(p=>'<i style="--size:'+Math.max(4,p.n/max*100)+'%" title="'+safe(activityLabel(p))+'"></i>').join('')+'</div></div></section>'
 }
-function accountLabel(account,agent=prefs.agent) {
+function accountLabel(account) {
   if (!account) return ''
-  const label = account.alias || account.label || account.key
-  return agent==='agy' && account.plan ? label+' · '+account.plan : label
+  const label = account.label || account.key || ''
+  return hideEmail && label.includes('@') ? label.slice(-4).padStart(label.length,'*') : label
 }
 function membershipCard() {
   const identity = view.identity
   const signedOutLabel = prefs.agent === 'claude' || (prefs.agent === 'codex' && view.state === 'signed-out')
   const account = accountLabel(identity) || (signedOutLabel ? '未登录' : '—')
+  const eye=identity?.label?.includes('@')?control('email',hideEmail?'显示邮箱':'隐藏邮箱',icon(hideEmail?'hidden':'eye'),!hideEmail):''
   const plan = identity?.plan?.trim() || '—'
   const quota = identity ? preferredBucket() : null
   const weekly = quota?.weekly?.disabled ? null : quota?.weekly?.resetsAt
@@ -193,7 +199,7 @@ function membershipCard() {
     ? '<p class="reset-count">额度重置 '+full(identity.resetCount)+' 次</p>' : ''
   return '<section class="glass membership" aria-labelledby="membership-title">'+
     '<header class="membership-head"><h2 id="membership-title">会员卡片</h2>'+accountPicker()+'</header>'+
-    '<dl><div class="member-account"><dt>账号</dt><dd title="'+safe(identity?.label || account)+'">'+safe(account)+'</dd></div>'+
+    '<dl><div class="member-account"><dt>账号</dt><dd title="'+safe(account)+'"><span>'+safe(account)+'</span>'+eye+'</dd></div>'+
     '<div class="member-plan"><dt>会员套餐</dt><dd title="'+safe(plan)+'">'+safe(plan)+'</dd></div>'+
     '<div class="member-date"><dt>'+dateLabel+'</dt><dd>'+dateValue+'</dd></div></dl>'+resetLine+
     (view.historical?'<p class="hint cached-quota">历史额度 · '+(view.quotaAt?'上次同步 '+safe(quotaSample()):'暂无同步记录')+'</p>':'')+
@@ -275,6 +281,7 @@ function sync() {
     '><span>启动时同步</span></label></div>'+
     '<label class="setup startup-setting" for="startup"><span>开机启动</span><input type="checkbox" role="switch" id="startup" '+
     (flags.autostart?'checked ':'')+(startupSaving?'disabled':'')+'></label>'+
+    '<label class="setup" for="expanded-dock"><span>二三档边框吸附</span><input type="checkbox" role="switch" id="expanded-dock" '+(expandedDock?'checked':'')+'></label>'+
     '<p class="status-line"><i class="status-dot '+(view.state==='online'?'green':'')+'"></i>'+
     safe(states[view.state]??states.pending)+'</p><dl>'+items.map(([label,value])=>'<div><dt>'+label+'</dt><dd>'+safe(value)+'</dd></div>').join('')+'</dl>'+
     (prefs.agent==='agy'?'':'<h3>官方 Token 汇总</h3>'+stats([['今天 · UTC',short(official?.today)],['30 天 · UTC',short(official?.last30)],
@@ -288,6 +295,8 @@ function body() {
 }
 
 const icons={
+  eye:'M2 12Q12 -4 22 12Q12 28 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  hidden:'M3 3l18 18M9 5Q16 3 22 12l-3 4M5 8l-3 4q6 10 14 6M9 10a3 3 0 0 0 5 5',
   dark:'M20 14A8.6 8.6 0 0 1 10 4a8.5 8.5 0 1 0 10 10Z',
   light:'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4L19 5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
   pin:'M7 3h10l-1 3v5l3 4H5l3-4V6zM12 15v7',
@@ -347,8 +356,8 @@ function accountPicker(agent=prefs.agent) {
   const logged=accounts.find(a=>a.key===id)??current[agent]?.identity
   const selected=detail?.historical?detail.identity.key:''
   return picker('account-picker','查看账号',[
-    ['',logged?(agent==='agy'?'当前 · '+accountLabel(logged,agent):'当前登录账号'):'当前登录账号 · 待确认'],
-    ...accounts.filter(a=>a.key!==id).map(a=>[a.key,accountLabel(a,agent)])
+    ['',logged?(agent==='agy'?'当前 · '+accountLabel(logged):'当前登录账号'):'当前登录账号 · 待确认'],
+    ...accounts.filter(a=>a.key!==id).map(a=>[a.key,accountLabel(a)])
   ],selected)
 }
 let activePicker,skipBlank=false, pressing=false, deferredRender=false
@@ -446,7 +455,7 @@ async function update(change) {
 
 
 let gesture=null, dragged=false
-const surface=mount(container,native?progress=>invoke('stage',{progress}):null)
+const surface=mount(container,native?progress=>invoke('stage',{progress,expandedDock}):null)
 const drop=mountDrop(container,surface,native?(menu,reveal)=>invoke('stage',{progress:0,menu,reveal}):null)
 const resizing=installResize(container,surface,()=>!drop.active&&!gesture&&!activePicker,
   async request=>native?invoke('resize_surface',request):{width:request.size[0],height:request.size[1]})
@@ -522,16 +531,18 @@ container.addEventListener('click',async ev=>{
   if(drop.active) {
     const cmd=button?.dataset.command
     if(cmd==='theme')void update({theme:prefs.theme==='dark'?'light':'dark'})
+    if(cmd==='time-zone')return cycleZone()
+    if(cmd==='expanded-dock')return setExpandedDock(!expandedDock)
     await drop.close()
     if(cmd==='quit'&&native)await invoke('quit_ball')
-    if(cmd==='time-zone'||cmd==='sync-settings')action(cmd)
+    if(cmd==='sync-settings')action(cmd)
     if(cmd==='sync')await syncNow()
     return
   }
   if(resizing())return
   if(surface.level===1){
     const x=ev.detail?ev.clientX:button?.getBoundingClientRect().x+button?.offsetWidth/2
-    go(x<surface.width/3||x>2*surface.width/3?0:2)
+    go(x<surface.width/4||x>3*surface.width/4?0:2)
     return
   }
   if(!button)return
@@ -549,6 +560,11 @@ container.addEventListener('click',async ev=>{
   if(d.tab){tab=d.tab;render();scrollTop()}
   if(d.activity){activityRange=d.activity;render()}
   switch(d.action) {
+    case 'email':
+      hideEmail=!hideEmail
+      localStorage.setItem('usage-ball.hide-email',String(hideEmail))
+      render()
+      break
     case 'expand':go(1);break
     case 'collapse':go(1);break
     case 'close':go(0);break
@@ -569,6 +585,7 @@ async function syncNow() {
 }
 container.addEventListener('change',async ev=>{
   const el=ev.target
+  if(el.id==='expanded-dock')return setExpandedDock(el.checked)
   if(el.id==='sync-on-start')await schedule(prefs.syncMinutes,el.checked)
   if(el.id==='startup'&&native) {
     startupSaving=true
@@ -634,28 +651,46 @@ window.addEventListener('contextmenu',ev=>{
   delete container.dataset.edge
   void drop.open([
     ['sync',icon('sync')+'立即同步'],
-    ['sync-settings','同步设置'],['time-zone','时区设置'],['theme',prefs.theme==='dark'?icon('light')+'浅色模式':icon('dark')+'深色模式'],
+    ['sync-settings','同步设置'],['expanded-dock',dockLabel()],
+    ['time-zone',zoneLabel()],['theme',prefs.theme==='dark'?icon('light')+'浅色模式':icon('dark')+'深色模式'],
     ['quit','退出']
   ])
 })
 let dockLevel=0
+async function setExpandedDock(enabled){
+  expandedDock=enabled
+  localStorage.setItem('usage-ball.expanded-dock',String(enabled))
+  const toggle=container.querySelector('#expanded-dock')
+  if(toggle)toggle.checked=enabled
+  const item=container.querySelector('[data-command="expanded-dock"]')
+  if(item)item.textContent=dockLabel()
+  if(native)await invoke('stage',{progress:surface.level,expandedDock,menu:drop.menuWidth})
+}
+async function cycleZone(){
+  const index=quickZones.findIndex(([id])=>id===prefs.timeZone)
+  await schedule(undefined,undefined,quickZones[(index+1)%quickZones.length][0])
+  const item=container.querySelector('[data-command="time-zone"]')
+  if(item)item.textContent=zoneLabel()
+}
 function action(name) {
+  if(name==='time-zone')return cycleZone()
   if(name==='outside'){closePicker();void drop.close();return}
   if(name==='reveal'&&surface.level<0)go(dockLevel)
+  if(name==='tuck'&&surface.level>0&&(!expandedDock||!['top','bottom'].includes(surface.layout.side)))return
   if(name==='tuck'&&surface.level>=0&&!gesture&&!drop.active&&!activePicker&&!resizing()&&container.hasAttribute('data-rest')){
     dockLevel=surface.level
     go(-1)
   }
   if(name==='show')go(panel()?0:2)
-  if(name==='restore'&&surface.level<0)go(0)
+  if(name==='restore'&&surface.level<0)go(dockLevel)
   if(name==='close')go(0)
   if(name==='theme')void update({theme:prefs.theme==='dark'?'light':'dark'})
-  if(name==='sync-settings'||name==='time-zone'){
+  if(name==='sync-settings'){
     closePicker()
     tab='sync'
     go(2)
     render()
-    const field=document.getElementById(name==='time-zone'?'time-zone':'sync-minutes')
+    const field=document.getElementById('sync-minutes')
     field?.scrollIntoView({block:'center'})
     field?.focus({preventScroll:true})
   }

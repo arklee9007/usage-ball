@@ -82,6 +82,7 @@ export function mountDrop(root,surface,resize) {
   }
   return {
     get active(){return active},
+    get menuWidth(){return active&&!level?extension:0},
     async open(items) {
       if(active)return
       active=true

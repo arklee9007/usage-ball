@@ -26,6 +26,7 @@ pub struct Layout {
     scale: f64,
     side: Option<&'static str>,
     progress: f64,
+    disable_expanded_dock: bool,
     preferred: [f64; 2],
     menu: f64,
     reveal: f64,
@@ -74,6 +75,12 @@ impl Layout {
             let extra = self.px(self.menu);
             let left = if view.opens_left { x - extra } else { x };
             return [left.clamp(l, (r - d - extra).max(l)), y, d + extra, d];
+        }
+        if self.progress == -2. {
+            let width = self.px(view.width).min(r-l);
+            let height = self.px(12.);
+            return [(if view.opens_left { x + d - width } else { x }).clamp(l,r-width),
+                if self.side == Some("bottom") { b-height } else { t }, width, height];
         }
         let w = self
             .px(BALL + (view.width - BALL) * self.progress.clamp(0., 1.))
@@ -150,6 +157,11 @@ impl Layout {
         Ok(())
     }
 
+    fn can_dock(self) -> bool {
+        self.side.is_some() && (self.progress == 0. || self.progress == -1. ||
+            (!self.disable_expanded_dock && matches!(self.side, Some("top" | "bottom"))))
+    }
+
     fn drop_at(&mut self, px: i32, py: i32) {
         let [l, t, r, b] = self.area;
         let [_, _, width, height] = self.bounds();
@@ -157,7 +169,9 @@ impl Layout {
         let x = px.clamp(l, r - width);
         let y = py.clamp(t, b - height);
         let nearest = [(x-l, "left"), (r-x-width, "right"), (y-t, "top"), (b-y-height, "bottom")]
-            .into_iter().min_by_key(|g| g.0).filter(|g| g.0 <= self.px(9.));
+            .into_iter().filter(|(_, side)| self.progress == 0. ||
+                (!self.disable_expanded_dock && matches!(*side, "top" | "bottom")))
+            .min_by_key(|g| g.0).filter(|g| g.0 <= self.px(9.));
         self.side = nearest.map(|(_, side)| side);
         self.anchor = [
             match self.side {
@@ -182,6 +196,9 @@ impl Layout {
             let end = (u - (BALL + self.reveal - 25.)).max(0.);
             return (u - 46.).powi(2) + dy * dy <= 46. * 46.
                 || (u >= 80. && end * end + dy * dy <= 25. * 25.);
+        }
+        if self.progress == -2. {
+            return dx <= width / 2. && dy <= height / 2.;
         }
         if self.progress < 0. {
             let p = -self.progress;
@@ -252,6 +269,7 @@ pub fn stage(
     progress: f64,
     menu: Option<f64>,
     reveal: Option<f64>,
+    expanded_dock: Option<bool>,
 ) -> Result<(), String> {
     let mut next = *state.surface.lock().map_err(message)?;
     let previous = next.bounds();
@@ -261,7 +279,11 @@ pub fn stage(
         0.
     };
     next.reveal = reveal.unwrap_or(next.menu).clamp(0., next.menu);
-    next.progress = progress.clamp(-1., 2.);
+    if let Some(enabled) = expanded_dock {
+        next.disable_expanded_dock = !enabled;
+    }
+    // -1 is the original orb tab, -2 clips the full-width canvas to the edge.
+    next.progress = progress.clamp(-2., 2.);
     if previous != next.bounds() {
         next.apply(&window).map_err(message)?;
     }
@@ -349,10 +371,10 @@ pub fn start(w: &WebviewWindow, saved: Option<[i32; 2]>) -> store::Result<()> {
             if ignored == inside && w.set_ignore_cursor_events(!inside).is_ok() {
                 ignored = !inside;
             }
-            if s.side.is_none() || s.menu > 0. {
+            if !s.can_dock() || s.menu > 0. {
                 outside_since = None;
                 hovering = false;
-            } else if s.progress == -1. {
+            } else if s.progress < 0. {
                 if inside && !hovering {
                     let _ = w.emit("surface-action", "reveal");
                 }
@@ -462,17 +484,30 @@ mod tests {
         for progress in [1., 2.] {
             let mut s = screen();
             s.progress = progress;
+            s.preferred = [800., 560.];
             let [_, _, w, h] = s.bounds();
-            for (x, y, side) in [(4,100,"left"),(1920-w-5,100,"right"),(200,2,"top"),(200,1030-h-3,"bottom")] {
+            for x in [0,1920-w] {
+                s.drop_at(x,100);
+                assert!(!s.can_dock());
+                assert_eq!(s.bounds(), [x,100,w,h]);
+            }
+            for (x, y, side, ty) in [(0,2,"top",0),(200,1030-h-3,"bottom",1015)] {
                 s.drop_at(x,y);
                 assert_eq!(s.side, Some(side));
-                assert_eq!(s.view().opens_left, side != "left");
+                assert!(s.can_dock());
                 let expanded = s.bounds();
-                s.progress = -1.;
-                let [tx,ty,_,_] = s.bounds();
-                assert_eq!([tx,ty], s.anchor);
+                s.progress = -2.;
+                assert_eq!(s.bounds(), [x,ty,w,15]);
+                assert!(s.hit(795.,6.,800.,12.));
+                assert!(!s.hit(400.,15.,800.,12.));
                 s.progress = progress;
                 assert_eq!(s.bounds(), expanded);
+                s.disable_expanded_dock = true;
+                assert!(!s.can_dock());
+                s.drop_at(x,y);
+                assert_eq!(s.side,None);
+                assert_eq!(s.bounds(),[x,y,w,h]);
+                s.disable_expanded_dock = false;
             }
             s.drop_at(200,100);
             assert_eq!(s.side, None);
@@ -485,6 +520,13 @@ mod tests {
 
     #[test]
     fn hit_and_dock() {
+        for x in [0,1805] { for y in [0,915] {
+            let mut s = screen();
+            s.disable_expanded_dock = true;
+            s.drop_at(x,y);
+            assert!(s.can_dock());
+            assert_eq!(s.anchor,[x,y]);
+        }}
         for (edge, anchor, point) in [
             ("left", [0, 400], [4., 46.]),
             ("right", [1805, 400], [90., 46.]),

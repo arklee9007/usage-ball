@@ -30,6 +30,7 @@ enum SyncRequest {
 }
 
 struct App {
+    zone_item: MenuItem<tauri::Wry>,
     db: PathBuf,
     refresh: mpsc::Sender<SyncRequest>,
     busy: Arc<AtomicBool>,
@@ -123,6 +124,19 @@ fn refresh_quota(state: State<'_, App>) -> Result<(), String> {
     state.refresh.send(SyncRequest::Now).map_err(message)
 }
 
+fn zone_caption(zone: &str) -> String {
+    let name = match zone {
+        "" => "跟随系统",
+        "Asia/Shanghai" => "北京时间",
+        "Asia/Tokyo" => "东京",
+        "America/New_York" => "纽约",
+        "America/Los_Angeles" => "洛杉矶",
+        "Europe/London" => "伦敦",
+        other => other,
+    };
+    format!("时区设置（{name}）")
+}
+
 #[tauri::command]
 fn sync_settings(
     app: AppHandle,
@@ -138,12 +152,14 @@ fn sync_settings(
         return Err("无效同步间隔".into());
     }
     let mut db = store::open(&state.db).map_err(message)?;
+    let caption = zone_caption(&time_zone);
     store::update_settings(&mut db, |p| {
         p.sync_minutes = minutes;
         p.time_zone = time_zone;
         p.sync_on_start = on_start;
     })
     .map_err(message)?;
+    state.zone_item.set_text(caption).map_err(message)?;
     state
         .refresh
         .send(SyncRequest::ScheduleChanged)
@@ -475,7 +491,7 @@ fn main() {
             let prefs = settings(&path).map_err(setup_error)?;
             let (tx, rx) = mpsc::channel();
             let busy = Arc::new(AtomicBool::new(false));
-            let zone = MenuItem::with_id(app, "time-zone", "时区设置", true, None::<&str>)?;
+            let zone = MenuItem::with_id(app, "time-zone", zone_caption(&prefs.time_zone), true, None::<&str>)?;
             let theme = MenuItem::with_id(app, "theme", "深浅模式切换", true, None::<&str>)?;
             let sync = MenuItem::with_id(app, "sync", "立即同步", true, None::<&str>)?;
             let sync_settings =
@@ -483,6 +499,7 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&sync, &sync_settings, &zone, &theme, &quit])?;
             app.manage(App {
+                zone_item: zone,
                 db: path.clone(),
                 refresh: tx,
                 busy: busy.clone(),

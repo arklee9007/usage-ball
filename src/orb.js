@@ -28,6 +28,7 @@ export function mount(root, resize) {
   const lines=root.querySelector('.rim').children
   const orb=root.querySelector('.orb'), strip=root.querySelector('.strip'), panel=root.querySelector('.panel')
   let W=688, H=500, progress=0, target=0, frame, side=null, pending=Promise.resolve(), animation=0
+  let fold=0
   let opensLeft=true, offset=[0,0], menuOffset=452
   const paint=()=>new Promise(resolve=>requestAnimationFrame(resolve))
   function draw() {
@@ -44,6 +45,11 @@ export function mount(root, resize) {
     const dy0=resize?offset[1]:0
     x=dx0*(1-a)
     y=dy0*(1-b)
+    if(fold>0) {
+      const height=mix(h,12,fold)
+      if(side==='bottom')y+=h-height
+      h=height
+    }
     if(dock>0) {
       const across=mix(D,12,dock), along=mix(D,52,dock)+16*Math.sin(Math.PI*dock)
       const vertical=side==='left'||side==='right'
@@ -69,14 +75,19 @@ export function mount(root, resize) {
     fills[4].style.transform=translate(cx-dx-.5,y+.65)+' scale('+(2*dx+1)+','+(h-1.3)+')'
     fills[5].style.transform=translate(x+.65,cy-dy-.5)+' scale('+(w-1.3)+','+(2*dy+1)+')'
     pose(orb,translate(dock?cx-D/2:dx0,dock?cy-D/2:dy0)+' scale('+(1-.16*a-.5*dock)+')',clamp(1-2.15*a-1.55*dock))
-    pose(strip,translate(0,y+60*b),clamp((a-.32)/.68))
+    pose(strip,translate(0,y+60*b),clamp((a-.32)/.68)*clamp(1-3*fold))
     strip.style.clipPath=a>=1?'none':'inset(0 '+Math.max(0,W-x-w)+'px 0 '+x+'px round 46px)'
-    pose(panel,translate(0,y)+' scaleY('+h/H+')',clamp((b-.76)/.24))
+    pose(panel,translate(0,y)+' scaleY('+h/H+')',clamp((b-.76)/.24)*clamp(1-3*fold))
   }
   function go(next) {
     cancelAnimationFrame(frame)
     const id=++animation
     const canvas=Math.max(next,Math.ceil(progress),0)
+    // Fold vertically in the current stage. Keep the ordinary morph at rest.
+    const folding=next===-1 && progress>=1
+    const startFold=fold
+    const endFold=folding?1:0
+    const destination=folding?progress:next
     target=next
     root.dataset.level=next
     orb.inert=next>0
@@ -85,23 +96,25 @@ export function mount(root, resize) {
     let last=0, elapsed=0, from=progress
     const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
     async function tick(now) {
-      const to=target>from?Math.min(target,Math.floor(from)+1):Math.max(target,Math.ceil(from)-1)
+      const to=destination>from?Math.min(destination,Math.floor(from)+1):Math.max(destination,Math.ceil(from)-1)
       // A delayed callback must not skip the middle of the morph.
       elapsed+=Math.min(32,Math.max(0,now-last))
       last=now
-      const t=reduced||to===from?1:clamp(elapsed/(250*Math.max(.4,Math.abs(to-from))))
+      const distance=Math.max(Math.abs(endFold-startFold),Math.abs(to-from))
+      const t=reduced||!distance?1:clamp(elapsed/(250*Math.max(.4,distance)))
+      fold=mix(startFold,endFold,t*t*(3-2*t))
       progress=t===1?to:mix(from,to,t*t*(3-2*t))
       draw()
       if(t===1) {
         progress=to
-        if(to===target) {
+        if(to===destination) {
           if(resize) {
             if(canvas>target) {
               await paint()
               await paint()
               if(id!==animation)return
             }
-            pending=pending.then(()=>resize(next)).catch(console.error)
+            pending=pending.then(()=>resize(folding?-2:next)).catch(console.error)
             await pending
             if(id!==animation)return
             await paint()

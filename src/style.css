@@ -36,7 +36,10 @@ h3 { margin:18px 0 10px }
 .orb { width:92px; height:92px; border-radius:50% }
 .strip { width:var(--width); height:92px; display:grid; grid-template-columns:repeat(3,1fr); padding:0 calc(var(--width) * .06); align-items:center }
 .pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0; height:100% }
+.slot strong,.slot small { transition:font-size .2s,line-height .2s }
 .slot { display:grid; justify-items:center; align-content:center; gap:1px }
+#app:not([data-level="2"]) .slot strong { font-size:14px; line-height:17px }
+#app:not([data-level="2"]) .slot small { font-size:11px; line-height:14px }
 .slot strong { font-size:16px; line-height:19px; letter-spacing:-.025em }
 .slot small { font-size:12px; line-height:16px; white-space:nowrap; color:var(--muted) }
 .meter { display:grid; place-items:center; width:40px; height:40px; border-radius:50%; margin-bottom:2px; background:transparent; color:inherit }
@@ -49,18 +52,18 @@ h3 { margin:18px 0 10px }
 .meter>* { grid-area:1/1 }
 .meter svg { width:100%; height:100%; fill:none; stroke-width:6.2; transform:rotate(-90deg) }
 .rail { stroke:var(--rail) }
-.progress { stroke:var(--brand) }
+.progress { stroke:var(--brand); stroke-linecap:round }
 .low { stroke:#ff666b; stroke-linecap:round }
 .claude { --brand:#D97757; --mark:url('./marks/claude.svg') }
 .agy { --brand:#4C8DF6; --mark:url('./marks/agy.svg') }
-.codex { --brand:#DCE0EA; --mark:url('./marks/codex.svg') }
+.codex { --brand:#1DB57C; --mark:url('./marks/codex.svg') }
 .logo { display:inline-block; width:1.2em; height:1.2em; background:currentColor; mask:var(--mark) center/contain no-repeat; flex-shrink:0 }
 .logo.agy { mask-size:136% }
 .meter .logo { width:18px; height:18px }
 .orb .meter { width:62px; height:62px; margin:0; background:none; color:inherit }
 .orb .meter svg { stroke-width:5.3; stroke-linecap:round }
 .orb strong { font-size:16px; letter-spacing:-.04em }
-[data-theme=light] .orb .codex svg { filter:drop-shadow(0 0 1px #263348) }
+[data-theme=light] .codex { --brand:#00865B }
 .panel { width:var(--width); height:var(--height); transform-origin:top center; padding:0 22px; display:grid; grid-template-rows:60px 92px 54px minmax(0,1fr) 36px; overflow:hidden; border-radius:28px }
 .titlebar { cursor:move; padding:0 4px }
 .title-ring { width:19px; height:19px; background:url('../src-tauri/icons/icon.svg') center/contain no-repeat }
@@ -164,10 +167,14 @@ footer { padding:0 7px }
 .drop { position:absolute; z-index:5; height:92px; top:0; left:0; pointer-events:none }
 .drop svg.outline { position:absolute; inset:0; width:100%; height:100%; fill:var(--base); stroke:var(--edge); stroke-width:1.25; opacity:.9 }
 .drop .commands { position:absolute; top:21px; height:50px; display:flex; width:440px; align-items:center; justify-content:space-evenly }
-.commands button { padding:8px 11px; font-size:13px; font-weight:500 }
+.commands button { padding:8px 5px; font-size:12px; font-weight:500 }
 .commands button:hover,.commands button:focus-visible { background:var(--hover); color:var(--active) }
 .drop[data-ready] button { pointer-events:auto }
 #app[data-drop="0"] .skin { visibility:hidden }
 #app[data-drop] .orb { z-index:6; pointer-events:none }
 #app[data-drop] .strip { pointer-events:none }
 #app[data-drop] .orb { transform:translate(var(--orb-x),var(--orb-y))!important; opacity:var(--orb-alpha,1)!important }
+
+.member-account dd { display:flex; align-items:center; gap:4px; white-space:normal; overflow-wrap:anywhere }
+.member-account .control { flex:none; color:var(--muted); width:23px; height:23px }
+.member-account .control:hover { background:var(--hover); color:var(--active) }

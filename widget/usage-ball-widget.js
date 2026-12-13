@@ -23,7 +23,7 @@ const muted = new Color(dark ? '#858991' : '#52545A');
 const track = new Color(dark ? '#414349' : '#E1E2E5');
 const offline = new Color(dark ? '#666B73' : '#56595F');
 const offlineTrack = new Color('#C7C7CC');
-const colors = [fg, new Color('#4C8DF6'), new Color('#D97757')];
+const colors = [new Color(dark?'#1DB57C':'#00865B'), new Color('#4C8DF6'), new Color('#D97757')];
 const now = Date.now()/1000;
 function stamp(t) { if (!t) return '无同步记录'; const d = new Date(t*1000); return '上次同步 '+(d.getMonth()+1)+'/'+d.getDate()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); }
 function countdown(t) { if (!t) return '—'; let s=Math.floor(t-now); if (s<=0) return '待同步'; const h=Math.floor(s/3600), m=Math.floor(s%3600/60); return h>=24 ? Math.floor(h/24)+'天'+h%24+'时后' : h>0 ? h+'时'+m+'分后' : m+'分后'; }

@@ -13,7 +13,7 @@ Usage Ball 是一款 Windows 桌面悬浮球，可随时查看 Codex 和反重�
 - **消耗历史与项目快照**展示本机 Token 明细、活动热图和 API 等值成本估算，支持按本机目录查看项目活动。
 - **同步与桌面设置**支持手动同步、定时同步、启动时同步、Windows 登录后自动启动，以及面板置顶和浅色／深色主题。
 
-### v1.1.1 显示与同步
+### v2.0.0 显示与同步
 
 默认向左展开，左边空间不足时向右展开。胶囊按 Codex、Antigravity、Claude 排列，每圈分两行显示剩余百分比和倒计时。倒计时在本机递减，百分比在同步时更新。
 
@@ -51,7 +51,7 @@ Usage Ball 是一款 Windows 桌面悬浮球，可随时查看 Codex 和反重�
 
 | 平台 | 安装包 | 下载 |
 | --- | --- | --- |
-| Windows 10 / 11（x64） | `Usage-Ball-1.1.1-x64-setup.exe`（NSIS） | [v1.1.1 Release](https://github.com/arklee9007/usage-ball/releases/tag/v1.1.1) · [全部版本](https://github.com/arklee9007/usage-ball/releases) |
+| Windows 10 / 11（x64） | `Usage-Ball-2.0.0-x64-setup.exe`（NSIS） | [v2.0.0 Release](https://github.com/arklee9007/usage-ball/releases/tag/v2.0.0) · [全部版本](https://github.com/arklee9007/usage-ball/releases) |
 
 仅支持 Windows 10 / 11 64 位（x64，英特尔 / AMD 处理器）。没有 Mac 版，ARM 版 Windows（高通骁龙等）也没有对应的安装包。
 
@@ -86,7 +86,7 @@ Windows x64 NSIS 安装包生成于 `src-tauri/target/release/bundle/nsis/`。�
 
 ## 版本
 
-当前版本为 **1.1.1**。正式版本使用 `主版本.次版本.修订号`，依次对应不兼容变更、向后兼容的新功能和修复。升级与回退方式见[版本管理](VERSIONING.md)，各版变更见[更新日志](CHANGELOG.md)。
+当前版本为 **2.0.0**。正式版本使用 `主版本.次版本.修订号`，依次对应不兼容变更、向后兼容的新功能和修复。升级与回退方式见[版本管理](VERSIONING.md)，各版变更见[更新日志](CHANGELOG.md)。
 
 ## 贡献
 

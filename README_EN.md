@@ -13,7 +13,7 @@ Usage Ball is a floating Windows desktop widget for checking remaining quota, to
 - **Usage history and project snapshots.** Browse local token records, an activity heatmap, estimated API-equivalent costs, and project activity by local folder.
 - **Sync and desktop settings.** Sync manually, on a schedule, or on app launch. Configure launch at Windows sign-in, dashboard pinning, and light or dark mode.
 
-### Display and sync in v1.1.1
+### Display and sync in v2.0.0
 
 Views and menus open to the left by default and to the right when space on the left runs out. The strip shows Codex, Antigravity and Claude in that order. Each ring has separate lines for remaining quota and the local reset countdown. Percentages update on sync.
 
@@ -51,7 +51,7 @@ Orb close-up
 
 | Platform | Installer | Download |
 | --- | --- | --- |
-| Windows 10 / 11 (x64) | `Usage-Ball-1.1.1-x64-setup.exe` (NSIS) | [v1.1.1 Release](https://github.com/arklee9007/usage-ball/releases/tag/v1.1.1) · [All releases](https://github.com/arklee9007/usage-ball/releases) |
+| Windows 10 / 11 (x64) | `Usage-Ball-2.0.0-x64-setup.exe` (NSIS) | [v2.0.0 Release](https://github.com/arklee9007/usage-ball/releases/tag/v2.0.0) · [All releases](https://github.com/arklee9007/usage-ball/releases) |
 
 Windows 10 / 11 64-bit (x64, Intel / AMD) only. No macOS version, and no build for ARM-based Windows (e.g. Snapdragon) either.
 
@@ -86,7 +86,7 @@ Find the Windows x64 NSIS installer in `src-tauri/target/release/bundle/nsis/`. 
 
 ## Versioning
 
-The current version is **1.1.1**. Stable releases use `MAJOR.MINOR.PATCH` for incompatible changes, backward-compatible features, and fixes, respectively. See the [versioning policy](VERSIONING.md) for upgrades and rollbacks and the [changelog](CHANGELOG.md) for release history.
+The current version is **2.0.0**. Stable releases use `MAJOR.MINOR.PATCH` for incompatible changes, backward-compatible features, and fixes, respectively. See the [versioning policy](VERSIONING.md) for upgrades and rollbacks and the [changelog](CHANGELOG.md) for release history.
 
 ## Contributing
 
