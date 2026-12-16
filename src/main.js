@@ -59,7 +59,35 @@ function time(seconds) {
 }
 const pct = (n) => n == null ? '—' : n > 0 && n < 1 ? '<1%' : Math.round(n) + '%'
 const metric = (stat, identified) => identified && (prefs.agent !== 'agy' || stat?.rows) ? short(stat?.tokens) : '—'
-let prefs = {theme:'dark',agent:'codex',group:0,pinned:true,syncMinutes:15,timeZone:'',syncOnStart:true}
+const clampOpacity = v => Math.min(100, Math.max(40, Math.round(Number(v) || 80)))
+const savedOpacity = clampOpacity(localStorage.getItem('usage-ball.opacity') ?? 80)
+let prefs = {theme:'dark',agent:'codex',group:0,pinned:true,syncMinutes:15,timeZone:'',syncOnStart:true,opacity:savedOpacity}
+function effectiveOpacity(next, theme = prefs.theme) {
+  return theme === 'light' ? 64 + (next - 40) * (36 / 60) : next
+}
+function applyOpacity(value = prefs.opacity) {
+  const next = clampOpacity(value)
+  const t = (next - 40) / 60
+  const isLight = prefs.theme === 'light'
+  prefs.opacity = next
+  const style = document.documentElement.style
+  style.setProperty('--bg-opacity', String(effectiveOpacity(next) / 100))
+  style.setProperty('--opacity-t', t.toFixed(4))
+  style.setProperty('--bg-blur', isLight ? '22px' : (1 + 21 * t).toFixed(1) + 'px')
+  style.setProperty('--bg-saturate', isLight ? '1.5' : (1 + 0.16 * t).toFixed(2))
+  localStorage.setItem('usage-ball.opacity', String(next))
+  return next
+}
+function syncOpacityUi(next) {
+  const slider = document.getElementById('bg-opacity')
+  if (slider && slider.value !== String(next)) slider.value = String(next)
+  const readout = container.querySelector('.opacity-value')
+  if (readout) readout.textContent = next + '%'
+  for (const btn of container.querySelectorAll('.opacity-preset[data-opacity]')) {
+    btn.setAttribute('aria-pressed', String(Number(btn.dataset.opacity) === next))
+  }
+}
+applyOpacity(savedOpacity)
 let view = {}
 let flags = {busy:false,autostart:false}
 let tab = 'quota'
@@ -69,7 +97,8 @@ let projectFilter = ''
 let folderInput = ''
 let folderStatus = ''
 const selectedAccounts = new Map()
-let lastAgyLogin
+const savedAgyAccount = localStorage.getItem('usage-ball.agy-account')
+if (savedAgyAccount) selectedAccounts.set('agy', savedAgyAccount)
 let error = ''
 let serial = 0
 let changing = false
@@ -166,7 +195,7 @@ function weeklySummary() {
     ['周额度剩余',pct(group?.weekly?.remaining),group?.name],
     ['上次额度同步',quotaSample()],
   ])+'<p class="hint">本机 Token 按自然周（周一至周日）汇总。额度按所选模型组的在线周期计算。'+
-    (view.historical ? ' 此账号显示上次同步的快照。' : '')+'</p>'+period+'</section>'
+    (view.historical ? (view.quotaEstimated ? ' 此账号已过重置时间，当前显示按本地记录推算的已恢复额度（非实时官方）。' : ' 此账号显示上次同步的快照。') : '')+'</p>'+period+'</section>'
 }
 function historyPreview() {
   const points = lastDays(21)
@@ -174,6 +203,24 @@ function historyPreview() {
   return '<section class="glass preview"><h2><button data-tab="history">消耗历史</button></h2><div class="preview-body">'+stats([
     ['今天',metric(view.today,view.identity)],['30 天',metric(view.last30,view.identity)],['累计',metric(view.total,view.identity)],
   ])+'<div class="bars" role="img" aria-label="最近 21 天用量">'+points.map(p=>'<i style="--size:'+Math.max(4,p.n/max*100)+'%" title="'+safe(activityLabel(p))+'"></i>').join('')+'</div></div></section>'
+}
+const profileNames = { terminal: '终端', desktop: '桌面', default: '默认' }
+function profileBadges(profiles) {
+  if (!profiles?.length) return ''
+  return '<span class="profile-badges">' +
+    profiles.map(p => '<span class="profile-badge ' + safe(p) + '">' + safe(profileNames[p] ?? p) + '</span>').join('') +
+    '</span>'
+}
+function agyLoginButtons() {
+  if (prefs.agent !== 'agy') return ''
+  const ap = view.agyProfiles
+  const missing = []
+  if (!ap?.terminal) missing.push(['terminal', '登录终端账号'])
+  if (!ap?.desktop) missing.push(['desktop', '登录桌面账号'])
+  if (!missing.length) return ''
+  return '<div class="profile-login-row">' +
+    missing.map(([p, label]) => '<button type="button" class="profile-login-btn ' + p + '" data-action="agy-login" data-profile="' + p + '">' + label + '</button>').join('') +
+    '<span class="hint">点击将打开终端运行 agy login，请在浏览器中选择账号，完成后点击立即同步。</span></div>'
 }
 function accountLabel(account) {
   if (!account) return ''
@@ -199,11 +246,11 @@ function membershipCard() {
     ? '<p class="reset-count">额度重置 '+full(identity.resetCount)+' 次</p>' : ''
   return '<section class="glass membership" aria-labelledby="membership-title">'+
     '<header class="membership-head"><h2 id="membership-title">会员卡片</h2>'+accountPicker()+'</header>'+
-    '<dl><div class="member-account"><dt>账号</dt><dd title="'+safe(account)+'"><span>'+safe(account)+'</span>'+eye+'</dd></div>'+
+    '<dl><div class="member-account"><dt>账号</dt><dd title="'+safe(account)+'"><span>'+safe(account)+'</span>'+profileBadges(identity?.profiles)+eye+'</dd></div>'+
     '<div class="member-plan"><dt>会员套餐</dt><dd title="'+safe(plan)+'">'+safe(plan)+'</dd></div>'+
     '<div class="member-date"><dt>'+dateLabel+'</dt><dd>'+dateValue+'</dd></div></dl>'+resetLine+
-    (view.historical?'<p class="hint cached-quota">历史额度 · '+(view.quotaAt?'上次同步 '+safe(quotaSample()):'暂无同步记录')+'</p>':'')+
-    (prefs.agent==='agy'?'<p class="hint">选择要查看的账号。要跟随新的登录，先在Antigravity CLI 换号，再点「立即同步」。</p>':'')+'</section>'
+    (view.historical?'<p class="hint cached-quota">'+(view.quotaEstimated?'推算已重置（非实时官方）· ':'历史额度 · ')+(view.quotaAt?'上次同步 '+safe(quotaSample()):'暂无同步记录')+'</p>':'')+
+    (prefs.agent==='agy'?'<p class="hint">选择要查看的账号。同步会同时刷新终端与桌面配置，并保留当前选择。</p>':'')+agyLoginButtons()+'</section>'
 }
 function overview() {
   if (prefs.agent === 'claude') return '<section class="glass empty"><h2>Claude</h2><p>未登录 · 暂无额度数据</p></section>'
@@ -337,8 +384,14 @@ function renderMeters(){
   strip.innerHTML=agents.map(([key,name])=>'<button class="pair" data-agent="'+key+'" aria-label="'+name+'" aria-pressed="'+(key===prefs.agent)+'">'+
     ['short','weekly'].map(kind=>'<span class="slot">'+ring(key,bucket(key)?.[kind])+'</span>').join('')+'</button>').join('')
 }
+function refreshCountdowns() {
+  for(const item of container.querySelectorAll('[data-reset]')) {
+    const next=countdown(Number(item.dataset.reset))
+    if(item.textContent!==next) item.textContent=next
+  }
+}
 setInterval(()=>{
-  for(const item of container.querySelectorAll('[data-reset]')) item.textContent=countdown(Number(item.dataset.reset))
+  if(surface.level>0) refreshCountdowns()
 },1000)
 
 const lists=new Map()
@@ -352,11 +405,20 @@ function accountPicker(agent=prefs.agent) {
   if(agent==='claude') return ''
   const detail=agent===prefs.agent?view:current[agent]
   const accounts=detail?.accounts??[]
+  if(agent==='agy') {
+    const rank=a=>(a.profiles?.includes('terminal')?0:4)+(a.profiles?.includes('desktop')?0:2)
+    const sorted=[...accounts].sort((a,b)=>rank(a)-rank(b)||accountLabel(a).localeCompare(accountLabel(b)))
+    const selected=detail?.identity?.key??''
+    const items=sorted.length
+      ? sorted.map(a=>[a.key,accountLabel(a),a.profiles])
+      : [['','暂无账号 · 请先同步',[]]]
+    return picker('account-picker','查看账号',items,selected)
+  }
   const id=detail?.currentAccount
   const logged=accounts.find(a=>a.key===id)??current[agent]?.identity
   const selected=detail?.historical?detail.identity.key:''
   return picker('account-picker','查看账号',[
-    ['',logged?(agent==='agy'?'当前 · '+accountLabel(logged):'当前登录账号'):'当前登录账号 · 待确认'],
+    ['',logged?'当前登录账号':'当前登录账号 · 待确认'],
     ...accounts.filter(a=>a.key!==id).map(a=>[a.key,accountLabel(a)])
   ],selected)
 }
@@ -376,7 +438,7 @@ function openPicker(button) {
   button.setAttribute('aria-expanded','true')
   const {items,label,value}=lists.get(activePicker)
   menu.setAttribute('aria-label',label)
-  menu.innerHTML=items.map(([key,text])=>'<button role="option" aria-selected="'+(key===value)+'" data-value="'+safe(key)+'">'+safe(text)+'</button>').join('')
+  menu.innerHTML=items.map(([key,text,profiles])=>'<button role="option" aria-selected="'+(key===value)+'" data-value="'+safe(key)+'"><span class="picker-label">'+safe(text)+'</span>'+profileBadges(profiles)+'</button>').join('')
   menu.hidden=false
   const r=button.getBoundingClientRect()
   menu.style.minWidth=Math.max(160,r.width)+'px'
@@ -397,13 +459,14 @@ function render() {
   const focused=document.activeElement
   const textPosition=focused instanceof HTMLInputElement?[focused.selectionStart,focused.selectionEnd]:null
   const dark=prefs.theme==='dark'
+  const bgOpacity=applyOpacity(prefs.opacity)
   const main=container.querySelector('.panel')
   main.innerHTML='<header class="titlebar"><h1><span class="title-ring" aria-hidden="true"></span>Usage Ball</h1><div class="controls">'+
     control('theme',dark?'切换浅色主题':'切换深色主题',icon(dark?'light':'dark'))+
     '<button data-action="sync" '+(flags.busy?'disabled':'')+'>'+icon('sync')+(flags.busy?'同步中…':'立即同步')+'</button>'+
     control('pin',prefs.pinned?'取消置顶':'置顶',icon('pin')+(prefs.pinned?'已置顶':'置顶'),prefs.pinned)+
     control('collapse','收起为胶囊',icon('collapse'))+control('close','收起到圆球',icon('close'))+
-    '</div></header><div class="inset"></div><nav aria-label="面板导航">'+
+    '</div></header><div class="inset"></div><div class="opacity-strip"><div class="opacity-bar" role="group" aria-label="背景透明度"><label class="opacity-label" for="bg-opacity">透明度</label><input id="bg-opacity" type="range" min="40" max="100" step="1" value="'+bgOpacity+'" aria-label="背景透明度"><span class="opacity-value">'+bgOpacity+'%</span><div class="opacity-presets">'+[40,60,80,100].map(v=>'<button type="button" class="opacity-preset" data-opacity="'+v+'" aria-pressed="'+(bgOpacity===v)+'" aria-label="'+v+'%">'+v+'</button>').join('')+'</div></div></div><nav aria-label="面板导航">'+
     tabs.map(([key,label])=>'<button data-tab="'+key+'" '+(tab===key?'aria-current="page"':'')+'>'+label+'</button>').join('')+
     '<span class="provider">'+badge(prefs.agent)+agents.find(a=>a[0]===prefs.agent)[1]+'</span></nav>'+
     '<div class="body">'+membershipCard()+weeklySummary()+body()+'</div><footer><span>上次成功同步 '+safe(quotaSample())+
@@ -421,17 +484,12 @@ function render() {
 async function load() {
   if(!native||changing) return
   const request=++serial, fullView=panel()
-  const fetchData=account=>invoke('dashboard',{account,detailed:fullView})
+  const fetchData=account=>invoke('dashboard',{account,agyAccount:selectedAccounts.get('agy')??null,detailed:fullView})
   try {
-    let result=await fetchData(selectedAccounts.get(prefs.agent)??null)
+    const result=await fetchData(selectedAccounts.get(prefs.agent)??null)
     if(request!==serial||changing)return
-    const next=result.current[1].currentAccount
-    if(next&&lastAgyLogin&&next!==lastAgyLogin&&selectedAccounts.delete('agy')&&result.settings.agent==='agy'){
-      result=await fetchData(null)
-      if(request!==serial||changing)return
-    }
-    if(next)lastAgyLogin=next
     prefs=result.settings
+    applyOpacity(prefs.opacity)
     current=Object.fromEntries(agents.map(([key],i)=>[key,result.current[i]]))
     if(fullView||!view.identity)view=result.view
     if(startupSaving)result.autostart=flags.autostart
@@ -447,7 +505,7 @@ async function update(change) {
   if(change.agent && change.agent!==prefs.agent){view={}}
   prefs={...prefs,...change}
   render()
-  try {if(native)await invoke('preferences',{theme:prefs.theme,agent:prefs.agent,group:prefs.group,pinned:prefs.pinned})}
+  try {if(native)await invoke('preferences',{theme:prefs.theme,agent:prefs.agent,group:prefs.group,pinned:prefs.pinned,opacity:clampOpacity(prefs.opacity)})}
   catch {error='保存设置失败'}
   finally {changing=false}
   await load()
@@ -466,6 +524,7 @@ function go(level) {
   closePicker()
   if(level===surface.level)return
   surface.go(level)
+  if(level>0) refreshCountdowns()
   if(level===2) {
     render()
   }
@@ -485,6 +544,10 @@ async function choose(id,value) {
   if(id==='group')await update({group:Number(value)})
   if(id==='account-picker'){
     selectedAccounts.set(prefs.agent,value)
+    if(prefs.agent==='agy'){
+      if(value)localStorage.setItem('usage-ball.agy-account',value)
+      else localStorage.removeItem('usage-ball.agy-account')
+    }
     historyRange='30'
     await load()
     scrollTop()
@@ -559,6 +622,7 @@ container.addEventListener('click',async ev=>{
   }
   if(d.tab){tab=d.tab;render();scrollTop()}
   if(d.activity){activityRange=d.activity;render()}
+  if(d.opacity){const next=applyOpacity(d.opacity);syncOpacityUi(next);await update({opacity:next});return}
   switch(d.action) {
     case 'email':
       hideEmail=!hideEmail
@@ -571,12 +635,22 @@ container.addEventListener('click',async ev=>{
     case 'theme':await update({theme:prefs.theme==='dark'?'light':'dark'});break
     case 'pin':await update({pinned:!prefs.pinned});break
     case 'sync':await syncNow();break
+    case 'agy-login':
+      if (native && d.profile) {
+        try {
+          await invoke('agy_login_profile', { profile: d.profile })
+          error = ''
+        } catch (e) {
+          error = typeof e === 'string' ? e : '无法打开登录终端'
+          render()
+        }
+      }
+      break
   }
 })
 async function syncNow() {
   if(!native)return
   try {
-    if(prefs.agent==='agy')selectedAccounts.delete('agy')
     flags.busy=true
     render()
     await invoke('refresh_quota')
@@ -585,6 +659,7 @@ async function syncNow() {
 }
 container.addEventListener('change',async ev=>{
   const el=ev.target
+  if(el.id==='bg-opacity'){await update({opacity:applyOpacity(el.value)});return}
   if(el.id==='expanded-dock')return setExpandedDock(el.checked)
   if(el.id==='sync-on-start')await schedule(prefs.syncMinutes,el.checked)
   if(el.id==='startup'&&native) {
@@ -612,6 +687,9 @@ container.addEventListener('submit', async (ev)=>{
   }
 })
 container.addEventListener('input',(ev)=>{
+  if (ev.target.id==='bg-opacity') {
+    syncOpacityUi(applyOpacity(ev.target.value))
+  }
   if (ev.target.id==='project-search') {
     projectFilter=ev.target.value
     document.querySelector('#project-rows').innerHTML=projectRows()

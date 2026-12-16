@@ -7,10 +7,11 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
     time::UNIX_EPOCH,
 };
 use walkdir::WalkDir;
@@ -332,7 +333,7 @@ fn agy_key(source: &str, cascade: &str, step: i64) -> String {
     format!("agy:{source}:{cascade}:{step}")
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct AgyTurn {
     start: i64,
     end: i64,
@@ -400,10 +401,18 @@ fn agy_log_turns(log: &str, date: NaiveDate) -> Vec<(&str, AgyTurn)> {
         .collect()
 }
 
+type AgyLogCache = HashMap<PathBuf, (String, Vec<(String, AgyTurn)>)>;
+
 fn agy_cli_turns(root: &Path) -> HashMap<String, Vec<AgyTurn>> {
+    static CACHE: OnceLock<Mutex<AgyLogCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut turns = HashMap::<String, Vec<AgyTurn>>::new();
     let mut paths = json_files(root, |n| n.starts_with("cli-") && n.ends_with(".log"));
     paths.sort_unstable();
+    let live: HashSet<&PathBuf> = paths.iter().collect();
+    if let Ok(mut guard) = cache.lock() {
+        guard.retain(|p, _| live.contains(p));
+    }
     for path in paths {
         let Some(date) = path
             .file_name()
@@ -413,9 +422,29 @@ fn agy_cli_turns(root: &Path) -> HashMap<String, Vec<AgyTurn>> {
         else {
             continue;
         };
+        let Ok(sig) = signature(&path) else {
+            continue;
+        };
+        if let Ok(guard) = cache.lock() {
+            if let Some((cached_sig, cached_turns)) = guard.get(&path) {
+                if *cached_sig == sig {
+                    for (cascade, turn) in cached_turns {
+                        turns.entry(cascade.clone()).or_default().push(turn.clone());
+                    }
+                    continue;
+                }
+            }
+        }
         if let Ok(log) = fs::read_to_string(&path) {
-            for (cascade, turn) in agy_log_turns(&log, date) {
-                turns.entry(cascade.to_owned()).or_default().push(turn);
+            let parsed: Vec<(String, AgyTurn)> = agy_log_turns(&log, date)
+                .into_iter()
+                .map(|(cascade, turn)| (cascade.to_owned(), turn))
+                .collect();
+            for (cascade, turn) in &parsed {
+                turns.entry(cascade.clone()).or_default().push(turn.clone());
+            }
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(path, (sig, parsed));
             }
         }
     }
@@ -504,6 +533,12 @@ fn agy_plugin(db: &Connection, path: &Path, projects: &HashMap<String, Vec<Strin
     save_checkpoint(db, &name, &sig, &2)
 }
 
+#[derive(Default, Serialize, Deserialize)]
+struct TranscriptCursor {
+    offset: u64,
+    turns_hash: String,
+}
+
 fn agy_transcript(
     db: &Connection,
     path: &Path,
@@ -521,23 +556,51 @@ fn agy_transcript(
         return Ok(());
     };
     let turns = turns.get(cascade).map_or(&[][..], Vec::as_slice);
-    let sig = format!(
-        "{}:{}",
-        signature(path)?,
-        store::hash(&serde_json::to_string(turns)?)
-    );
-    if checkpoint::<()>(db, &name)?.is_some_and(|(s, _)| s == sig) {
+    let file_sig = signature(path)?;
+    let turns_hash = store::hash(&serde_json::to_string(turns)?);
+    let old = checkpoint::<TranscriptCursor>(db, &name)?;
+    if old
+        .as_ref()
+        .is_some_and(|(s, c)| s == &file_sig && c.turns_hash == turns_hash)
+    {
         return Ok(());
     }
     let project = projects
         .get(cascade)
         .and_then(|p| p.first())
         .map_or("", String::as_str);
-    let rd = BufReader::new(File::open(path)?);
+    let mut rd = BufReader::new(File::open(path)?);
+    let len = rd.get_ref().metadata()?.len();
+    let extend = old.as_ref().is_some_and(|(old_sig, c)| {
+        c.turns_hash == turns_hash
+            && c.offset <= len
+            && old_sig
+                .split(':')
+                .next()
+                .and_then(|n| n.parse::<u64>().ok())
+                .is_some_and(|n| n <= len)
+    });
+    let mut offset = if extend {
+        old.map(|(_, c)| c.offset).unwrap_or(0)
+    } else {
+        0
+    };
+    rd.seek(SeekFrom::Start(offset))?;
     let mut seen_invalid = false;
-    for line in rd.lines() {
-        let line = line?;
-        let Ok(row) = serde_json::from_str::<Value>(&line) else {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let size = rd.read_until(b'\n', &mut line)?;
+        if size == 0 {
+            break;
+        }
+        let parsed = serde_json::from_slice::<Value>(&line);
+        if parsed.is_err() && !line.ends_with(b"\n") {
+            seen_invalid = true;
+            break;
+        }
+        offset += size as u64;
+        let Ok(row) = parsed else {
             seen_invalid = true;
             continue;
         };
@@ -576,7 +639,12 @@ fn agy_transcript(
         )?;
     }
     if !seen_invalid {
-        save_checkpoint(db, &name, &sig, &())?;
+        save_checkpoint(
+            db,
+            &name,
+            &file_sig,
+            &TranscriptCursor { offset, turns_hash },
+        )?;
     }
     Ok(())
 }
@@ -586,13 +654,55 @@ fn json_files(root: &Path, filter: impl Fn(&str) -> bool) -> Vec<PathBuf> {
         .max_depth(8)
         .follow_links(false)
         .into_iter()
+        .filter_entry(|e| {
+            !e.file_type().is_dir()
+                || !matches!(
+                    e.file_name().to_str(),
+                    Some("steps" | "tasks" | "scratch" | "raw" | "node_modules")
+                )
+        })
         .filter_map(|x| x.ok())
         .filter(|e| e.file_type().is_file() && e.file_name().to_str().is_some_and(&filter))
         .map(|e| e.into_path())
         .collect()
 }
 
+pub fn is_relevant_path(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    if name == "transcript_full.jsonl"
+        || name == "transcript.jsonl"
+        || name == "pricing_ledger_v1.json"
+        || name.starts_with("conversation_summaries.db")
+    {
+        return true;
+    }
+    if name.starts_with("rollout-") && name.ends_with(".jsonl") {
+        return true;
+    }
+    if name.starts_with("cli-") && name.ends_with(".log") {
+        return true;
+    }
+    if name.ends_with(".json")
+        && !name.contains(".bak")
+        && path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            == Some("account_ledgers")
+    {
+        return true;
+    }
+    false
+}
+
 pub fn scan(conn: &mut Connection) -> Result<u32> {
+    scan_with_change(conn).map(|(errors, _)| errors)
+}
+
+pub fn scan_with_change(conn: &mut Connection) -> Result<(u32, bool)> {
+    let before_changes = conn.total_changes();
     let mut errors = 0;
     let now = Utc::now().timestamp();
     let codex = remote::codex_home();
@@ -652,10 +762,13 @@ pub fn scan(conn: &mut Connection) -> Result<u32> {
     for project in projects.values().flatten() {
         store::add_project(&tx, "agy", project, "session", now)?;
     }
+    tx.commit()?;
+    let changed = conn.total_changes() > before_changes;
+    let tx = conn.transaction()?;
     store::set(&tx, "local-at", &now)?;
     store::set(&tx, "local-errors", &errors)?;
     tx.commit()?;
-    Ok(errors)
+    Ok((errors, changed))
 }
 
 pub fn watched_paths() -> Vec<PathBuf> {

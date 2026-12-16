@@ -171,10 +171,8 @@ fn codex_identity(value: &Value) -> Option<Identity> {
     Some(Identity {
         key,
         label: label.into(),
-        alias: None,
         plan,
-        plan_expires_on: None,
-        reset_count: None,
+        ..Default::default()
     })
 }
 
@@ -356,8 +354,68 @@ impl AgyIdentity {
     }
 }
 
+fn agy_identity_file_in(dir: &Path) -> PathBuf {
+    let unified = dir.join("antigravity-oauth-token-unified");
+    if unified.is_file() {
+        unified
+    } else {
+        dir.join("antigravity-oauth-token")
+    }
+}
+
+pub fn agy_profile_root(data_dir: Option<&Path>) -> PathBuf {
+    let legacy = Path::new(r"D:\agy-profiles");
+    if legacy.is_dir() {
+        return legacy.to_path_buf();
+    }
+    if let Some(dir) = data_dir {
+        return dir.join("agy-profiles");
+    }
+    env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(profile)
+        .join("Usage Ball Data")
+        .join("agy-profiles")
+}
+
+pub fn ensure_agy_profile_dirs(data_dir: Option<&Path>) -> PathBuf {
+    let root = agy_profile_root(data_dir);
+    for name in ["terminal", "desktop"] {
+        let _ = fs::create_dir_all(root.join(name));
+    }
+    root
+}
+
+pub fn launch_agy_login(profile_name: &str, data_dir: Option<&Path>) -> std::result::Result<(), String> {
+    if !matches!(profile_name, "terminal" | "desktop") {
+        return Err("无效的配置类型".into());
+    }
+    let profile_dir = ensure_agy_profile_dirs(data_dir).join(profile_name);
+    let bin = exe("agy").ok_or_else(|| "未找到 agy 命令".to_string())?;
+    let mut cmd = Command::new(&bin);
+    cmd.arg("login")
+        .current_dir(&profile_dir)
+        .env("USERPROFILE", &profile_dir)
+        .env("HOME", &profile_dir)
+        .env("SSH_CONNECTION", "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x00000010;
+        cmd.creation_flags(CREATE_NEW_CONSOLE);
+    }
+    cmd.spawn().map_err(|e| format!("无法启动登录窗口: {e}"))?;
+    Ok(())
+}
+
+pub fn agy_identity_file_for(home: Option<&Path>) -> PathBuf {
+    let gemini_dir = home.map(|h| h.join(".gemini")).unwrap_or_else(gemini);
+    agy_identity_file_in(&gemini_dir.join("antigravity-cli"))
+}
+
+#[allow(dead_code)]
 pub fn agy_identity_file() -> PathBuf {
-    gemini().join("antigravity-cli/antigravity-oauth-token")
+    agy_identity_file_for(None)
 }
 
 fn agy_login(path: &Path) -> Option<AgyIdentity> {
@@ -376,18 +434,53 @@ fn agy_login(path: &Path) -> Option<AgyIdentity> {
     None
 }
 
+fn is_valid_agy_email(email: &str) -> bool {
+    let Some((name, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !name.is_empty()
+        && domain.contains('.')
+        && !domain.contains('@')
+        && !email.contains(char::is_whitespace)
+}
+
 pub fn agy_authenticated_email(line: &str) -> Option<&str> {
     let (prefix, email) = line.rsplit_once("] OAuth: authenticated successfully as ")?;
     let source = prefix.split_whitespace().last()?;
     let (file, _) = source.split_once(':')?;
     let email = email.trim();
-    let (name, domain) = email.split_once('@')?;
-    (file == "server_oauth.go"
-        && !name.is_empty()
-        && domain.contains('.')
-        && !domain.contains('@')
-        && !email.contains(char::is_whitespace))
-    .then_some(email)
+    (file == "server_oauth.go" && is_valid_agy_email(email)).then_some(email)
+}
+
+pub fn agy_terminal_email_from(path: &Path) -> Option<String> {
+    let login = agy_login(path)?;
+    login.access_token()?;
+    let email = login.id_token_email.as_deref()?.trim();
+    is_valid_agy_email(email).then(|| email.to_string())
+}
+
+pub fn agy_desktop_app_storage_file() -> Option<PathBuf> {
+    env::var_os("APPDATA").map(|dir| {
+        PathBuf::from(dir)
+            .join("Antigravity")
+            .join("app_storage.json")
+    })
+}
+
+pub fn agy_desktop_email_from(path: &Path) -> Option<String> {
+    let raw = fs::read(path).ok()?;
+    let v: Value = serde_json::from_slice(&raw).ok()?;
+    let email = v.get("agy.onboarding.lastLoginUsername")?.as_str()?.trim();
+    is_valid_agy_email(email).then(|| email.to_string())
+}
+
+pub fn actual_agy_logins() -> (Option<(String, String)>, Option<(String, String)>) {
+    let terminal = agy_terminal_email_from(&agy_identity_file_for(None))
+        .map(|email| (agy_scope(&email), email));
+    let desktop = agy_desktop_app_storage_file()
+        .and_then(|path| agy_desktop_email_from(&path))
+        .map(|email| (agy_scope(&email), email));
+    (terminal, desktop)
 }
 
 pub fn agy_log_account(log: &str) -> Option<&str> {
@@ -398,16 +491,21 @@ pub fn agy_log_account(log: &str) -> Option<&str> {
         .then_some(first)
 }
 
-fn agy_identity(email: &str) -> Identity {
+fn agy_identity(email: &str, home: Option<&Path>) -> Identity {
     let mut identity = Identity {
         key: agy_scope(email),
         label: email.into(),
         ..Default::default()
     };
-    for root in [
-        gemini().join("antigravity-cli"),
-        gemini().join("antigravity"),
-    ] {
+    let mut roots = Vec::new();
+    if let Some(h) = home {
+        let g = h.join(".gemini");
+        roots.push(g.join("antigravity-cli"));
+        roots.push(g.join("antigravity"));
+    }
+    roots.push(gemini().join("antigravity-cli"));
+    roots.push(gemini().join("antigravity"));
+    for root in roots {
         let Ok(raw) = fs::read(root.join("token_usage_archive_v2.json")) else {
             continue;
         };
@@ -435,19 +533,50 @@ fn agy_identity(email: &str) -> Identity {
     identity
 }
 
+#[allow(dead_code)]
 pub fn agy() -> Remote {
-    let first = agy_once();
+    agy_with_home(None)
+}
+
+pub fn agy_with_home(home: Option<&Path>) -> Remote {
+    let first = agy_once(home);
     if first.state == "changed" {
         std::thread::sleep(Duration::from_secs(2));
-        return agy_once();
+        return agy_once(home);
     }
     first
 }
 
-fn agy_once() -> Remote {
+pub fn agy_profiles(data_dir: Option<&Path>) -> Vec<(String, Remote)> {
+    let root = ensure_agy_profile_dirs(data_dir);
+    let handles: Vec<_> = ["terminal", "desktop"]
+        .into_iter()
+        .map(|name| {
+            let name = name.to_string();
+            let path = root.join(&name);
+            std::thread::spawn(move || (name, agy_with_home(Some(&path))))
+        })
+        .collect();
+    let mut results: Vec<(String, Remote)> = handles
+        .into_iter()
+        .filter_map(|h| h.join().ok())
+        .collect();
+    let (actual_terminal, _) = actual_agy_logins();
+    let missing_terminal_quota = actual_terminal.as_ref().is_some_and(|(key, _)| {
+        !results
+            .iter()
+            .any(|(_, r)| r.identity.as_ref().map(|id| id.key.as_str()) == Some(key.as_str()))
+    });
+    if results.iter().any(|(_, r)| r.state == "signed-out") || missing_terminal_quota {
+        results.push(("default".into(), agy_with_home(None)));
+    }
+    results
+}
+
+fn agy_once(home: Option<&Path>) -> Remote {
     let mut r = Remote::new("agy");
     r.usage_status = "quota-only".into();
-    let path = agy_identity_file();
+    let path = agy_identity_file_for(home);
     let before = agy_login(&path);
     let Some(bin) = exe("agy") else {
         r.state = "missing".into();
@@ -460,9 +589,14 @@ fn agy_once() -> Remote {
         return r;
     };
     let log_path = log_dir.path().join("usage.log");
+    let mut cmd = command(&bin);
+    if let Some(h) = home {
+        cmd.env("USERPROFILE", h)
+            .env("HOME", h)
+            .env("SSH_CONNECTION", "1");
+    }
     let Some(mut child) = Process::launch(
-        command(&bin)
-            .arg("--log-file")
+        cmd.arg("--log-file")
             .arg(&log_path)
             .args(["usage", "--json"]),
         false,
@@ -511,7 +645,7 @@ fn agy_once() -> Remote {
         .and_then(Value::as_array);
     let log = fs::read_to_string(log_path).unwrap_or_default();
     let email = agy_log_account(&log);
-    r.identity = email.map(agy_identity);
+    r.identity = email.map(|e| agy_identity(e, home));
     if let Some(groups) = groups {
         if email.is_none() {
             r.state = "identity-unknown".into();
@@ -583,5 +717,85 @@ mod tests {
             Some("current@example.test")
         );
         assert!(agy_log_account(&format!("{current}\n{changed}")).is_none());
+    }
+
+    #[test]
+    fn agy_identity_file_prefers_unified_and_falls_back_to_legacy() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("antigravity-oauth-token");
+        let unified = dir.path().join("antigravity-oauth-token-unified");
+
+        assert_eq!(agy_identity_file_in(dir.path()), legacy);
+
+        fs::write(&legacy, "{}").unwrap();
+        assert_eq!(agy_identity_file_in(dir.path()), legacy);
+
+        fs::write(&unified, "{}").unwrap();
+        assert_eq!(agy_identity_file_in(dir.path()), unified);
+    }
+
+    #[test]
+    fn agy_login_reads_unified_identity_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let unified = dir.path().join("antigravity-oauth-token-unified");
+        fs::write(
+            &unified,
+            r#"{"token":{"access_token":"test-access","token_type":"Bearer","refresh_token":"test-refresh","expiry":"2026-12-16T00:00:00Z"},"auth_method":"consumer","unified":true,"id_token_email":"user@example.test","tier_display_name":"Pro"}"#,
+        )
+        .unwrap();
+        let login = agy_login(&unified).expect("unified login should parse");
+        assert_eq!(login.id_token_email.as_deref(), Some("user@example.test"));
+        assert_eq!(login.access_token(), Some("test-access"));
+    }
+
+    #[test]
+    fn agy_identity_file_for_uses_profile_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join(".gemini").join("antigravity-cli");
+        fs::create_dir_all(&cli).unwrap();
+        let unified = cli.join("antigravity-oauth-token-unified");
+        fs::write(&unified, "{}").unwrap();
+        assert_eq!(agy_identity_file_for(Some(dir.path())), unified);
+    }
+
+    #[test]
+    fn ensure_agy_profile_dirs_creates_terminal_and_desktop() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = agy_profile_root(Some(dir.path()));
+        if !Path::new(r"D:\agy-profiles").is_dir() {
+            let created = ensure_agy_profile_dirs(Some(dir.path()));
+            assert_eq!(created, root);
+            assert!(created.join("terminal").is_dir());
+            assert!(created.join("desktop").is_dir());
+        }
+    }
+
+    #[test]
+    fn actual_agy_email_helpers_parse_terminal_and_desktop_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let term_file = dir.path().join("antigravity-oauth-token-unified");
+        fs::write(
+            &term_file,
+            r#"{"id_token_email":"user2026@example.com","token":{"access_token":"tok"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            agy_terminal_email_from(&term_file).as_deref(),
+            Some("user2026@example.com")
+        );
+
+        let app_storage = dir.path().join("app_storage.json");
+        fs::write(
+            &app_storage,
+            r#"{"agy.onboarding.lastLoginUsername":"desk9007@example.com"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            agy_desktop_email_from(&app_storage).as_deref(),
+            Some("desk9007@example.com")
+        );
+
+        fs::write(&app_storage, r#"{"agy.onboarding.lastLoginUsername":""}"#).unwrap();
+        assert_eq!(agy_desktop_email_from(&app_storage), None);
     }
 }

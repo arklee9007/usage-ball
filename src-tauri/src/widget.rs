@@ -3,8 +3,7 @@ use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
 
-fn provider(c: &Connection, agent: &str) -> Value {
-    let active: Option<Remote> = store::get(c, &format!("active/{agent}"));
+fn provider_from_remote(c: &Connection, agent: &str, active: Option<Remote>) -> Value {
     let Some(r) = active else { return json!({"state":"unavailable","account":null,"updatedAt":null,"short":null,"weekly":null}); };
     let Some(id) = r.identity else { return json!({"state":r.state,"account":null,"updatedAt":null,"short":null,"weekly":null}); };
     let cached: Option<(i64, Vec<Bucket>)> = store::get(c, &format!("quota/{agent}/{}", id.key));
@@ -12,6 +11,22 @@ fn provider(c: &Connection, agent: &str) -> Value {
     let bucket = if agent == "agy" { buckets.iter().find(|b| b.name == "Gemini Models").or_else(|| buckets.first()) } else { buckets.first() };
     json!({"state":r.state,"account":id.label,"updatedAt":if updated > 0 {Some(updated)} else {None},
         "short":bucket.map(|b| &b.short),"weekly":bucket.map(|b| &b.weekly)})
+}
+
+fn provider(c: &Connection, agent: &str) -> Value {
+    let mut base = provider_from_remote(c, agent, store::get(c, &format!("active/{agent}")));
+    if agent == "agy" {
+        if let Some(obj) = base.as_object_mut() {
+            obj.insert(
+                "profiles".into(),
+                json!({
+                    "terminal": provider_from_remote(c, "agy", store::get(c, "active/agy/terminal")),
+                    "desktop": provider_from_remote(c, "agy", store::get(c, "active/agy/desktop")),
+                }),
+            );
+        }
+    }
+    base
 }
 
 pub fn export(c: &Connection) -> store::Result<()> {

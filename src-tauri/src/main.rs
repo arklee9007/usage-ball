@@ -32,6 +32,7 @@ enum SyncRequest {
 struct App {
     zone_item: MenuItem<tauri::Wry>,
     db: PathBuf,
+    data_dir: PathBuf,
     refresh: mpsc::Sender<SyncRequest>,
     busy: Arc<AtomicBool>,
     smoke: Option<PathBuf>,
@@ -67,6 +68,7 @@ async fn dashboard(
     state: State<'_, App>,
     agent: Option<String>,
     account: Option<String>,
+    agy_account: Option<String>,
 ) -> Result<Snapshot, String> {
     let db = state.db.clone();
     let detail = detailed.unwrap_or(true);
@@ -79,9 +81,16 @@ async fn dashboard(
             .as_deref()
             .filter(|s| known(s))
             .unwrap_or(&settings.agent);
+        let agy_sel = agy_account
+            .as_deref()
+            .or_else(|| (selected == "agy").then_some(account.as_deref()).flatten());
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(Snapshot {
             view: store::view(&db, selected, detail, account.as_deref())?,
-            current: [store::view(&db, "codex", false, None)?, store::view(&db, "agy", false, None)?, store::view(&db, "claude", false, None)?],
+            current: [
+                store::view(&db, "codex", false, None)?,
+                store::view(&db, "agy", false, agy_sel)?,
+                store::view(&db, "claude", false, None)?,
+            ],
             settings,
             busy,
             autostart,
@@ -100,8 +109,13 @@ fn preferences(
     agent: String,
     group: usize,
     pinned: bool,
+    opacity: Option<u8>,
 ) -> Result<(), String> {
-    if !known(&agent) || !matches!(theme.as_str(), "dark" | "light") || group > 64 {
+    if !known(&agent)
+        || !matches!(theme.as_str(), "dark" | "light")
+        || group > 64
+        || opacity.is_some_and(|v| !(40..=100).contains(&v))
+    {
         return Err("无效设置".into());
     }
     if let Some(w) = app.get_webview_window("ball") {
@@ -113,6 +127,9 @@ fn preferences(
         p.agent = agent;
         p.group = group;
         p.pinned = pinned;
+        if let Some(v) = opacity {
+            p.opacity = v;
+        }
     })
     .map_err(message)?;
     let _ = app.emit("usage-changed", ());
@@ -122,6 +139,11 @@ fn preferences(
 #[tauri::command]
 fn refresh_quota(state: State<'_, App>) -> Result<(), String> {
     state.refresh.send(SyncRequest::Now).map_err(message)
+}
+
+#[tauri::command]
+fn agy_login_profile(state: State<'_, App>, profile: String) -> Result<(), String> {
+    remote::launch_agy_login(&profile, Some(&state.data_dir))
 }
 
 fn zone_caption(zone: &str) -> String {
@@ -307,10 +329,10 @@ fn workers(
     let watch_changes = scan_local.clone();
     std::thread::spawn(move || {
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            if event
-                .as_ref()
-                .is_ok_and(|e| e.kind.is_create() || e.kind.is_modify() || e.kind.is_remove())
-            {
+            if event.as_ref().is_ok_and(|e| {
+                (e.kind.is_create() || e.kind.is_modify() || e.kind.is_remove())
+                    && e.paths.iter().any(|p| local::is_relevant_path(p))
+            }) {
                 let _ = watch_changes.try_send(());
             }
         });
@@ -324,16 +346,21 @@ fn workers(
         }
         let mut first = Some(initial);
         loop {
+            let is_first = first.is_some();
             if let Ok(mut conn) = store::open(&db_local) {
-                let _ = local::scan(&mut conn);
-                let _ = local_app.emit("usage-changed", ());
+                if let Ok((_, changed)) = local::scan_with_change(&mut conn) {
+                    if is_first || changed {
+                        let _ = local_app.emit("usage-changed", ());
+                    }
+                }
             }
             if let Some(s) = first.take() {
                 let _ = s.try_send(());
             }
-            let _ = local_changes.recv_timeout(Duration::from_secs(25));
-            std::thread::sleep(Duration::from_millis(1400));
-            while local_changes.try_recv().is_ok() {}
+            if local_changes.recv_timeout(Duration::from_secs(60)).is_ok() {
+                std::thread::sleep(Duration::from_millis(3000));
+                while local_changes.try_recv().is_ok() {}
+            }
         }
     });
     std::thread::spawn(move || {
@@ -366,19 +393,47 @@ fn workers(
             let _ = scan_local.try_send(());
             let _ = app.emit("usage-changed", ());
             // Only the coordinator writes results. Late replies cannot overwrite a newer round.
+            enum SyncResult {
+                Codex(store::Remote),
+                Agy(Vec<(String, store::Remote)>),
+            }
             let (send, replies) = mpsc::channel();
             let mut pending = vec!["codex", "agy"];
-            for read in [remote::codex, remote::agy] {
+            {
                 let send = send.clone();
-                std::thread::spawn(move || { let _ = send.send(read()); });
+                std::thread::spawn(move || { let _ = send.send(SyncResult::Codex(remote::codex())); });
+            }
+            {
+                let send = send.clone();
+                let data_dir = db.parent().map(Path::to_path_buf);
+                std::thread::spawn(move || { let _ = send.send(SyncResult::Agy(remote::agy_profiles(data_dir.as_deref()))); });
             }
             drop(send);
             let deadline = Instant::now() + Duration::from_secs(100);
             let mut failed = false;
-            while let Ok(result) = replies.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                pending.retain(|&agent| agent != result.agent);
-                failed |= matches!(result.state.as_str(), "offline" | "changed" | "pending");
-                failed |= store::open(&db).and_then(|mut c| store::save_remote(&mut c, &result)).is_err();
+            while let Ok(item) = replies.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                match item {
+                    SyncResult::Codex(result) => {
+                        pending.retain(|&agent| agent != result.agent);
+                        failed |= matches!(result.state.as_str(), "offline" | "changed" | "pending");
+                        failed |= store::open(&db).and_then(|mut c| store::save_remote(&mut c, &result)).is_err();
+                    }
+                    SyncResult::Agy(results) => {
+                        pending.retain(|&agent| agent != "agy");
+                        failed |= results.iter().any(|(_, r)| matches!(r.state.as_str(), "offline" | "changed" | "pending"));
+                        let (actual_term, actual_desk) = remote::actual_agy_logins();
+                        failed |= store::open(&db)
+                            .and_then(|mut c| {
+                                store::save_agy_profiles_with_logins(
+                                    &mut c,
+                                    &results,
+                                    actual_term.as_ref(),
+                                    actual_desk.as_ref(),
+                                )
+                            })
+                            .is_err();
+                    }
+                }
                 let _ = app.emit("usage-changed", ());
             }
             for agent in pending {
@@ -402,13 +457,21 @@ fn audit(args: &[String]) -> store::Result<()> {
     store::initialize(&path)?;
     let mut db = store::open(&path)?;
     let errors = local::scan(&mut db)?;
-    let online = std::thread::spawn(remote::agy);
+    let data_dir = path.parent().map(Path::to_path_buf);
+    let online = std::thread::spawn(move || remote::agy_profiles(data_dir.as_deref()));
     let codex = remote::codex();
-    let agy = online.join().map_err(|_| "AGY sync thread failed")?;
+    let agy_results = online.join().map_err(|_| "AGY sync thread failed")?;
+    store::save_remote(&mut db, &codex)?;
+    let (actual_term, actual_desk) = remote::actual_agy_logins();
+    store::save_agy_profiles_with_logins(
+        &mut db,
+        &agy_results,
+        actual_term.as_ref(),
+        actual_desk.as_ref(),
+    )?;
     let mut report = serde_json::Map::new();
-    for r in [codex, agy] {
-        store::save_remote(&mut db, &r)?;
-        let mut v = serde_json::to_value(store::view(&db, &r.agent, true, None)?)?;
+    for agent in ["codex", "agy"] {
+        let mut v = serde_json::to_value(store::view(&db, agent, true, None)?)?;
         if let Some(obj) = v.as_object_mut() {
             obj.remove("history");
             obj.remove("unassignedHistory");
@@ -425,7 +488,7 @@ fn audit(args: &[String]) -> store::Result<()> {
                 id.insert("label".into(), "[redacted]".into());
             }
         }
-        report.insert(r.agent, v);
+        report.insert(agent.into(), v);
     }
     report.insert("localSourceErrors".into(), errors.into());
     fs::write(output, serde_json::to_vec_pretty(&report)?)?;
@@ -471,6 +534,7 @@ fn main() {
             dashboard,
             preferences,
             refresh_quota,
+            agy_login_profile,
             sync_settings,
             add_project_folder,
             quit_ball,
@@ -486,6 +550,7 @@ fn main() {
                 .app_local_data_dir()?
                 .with_file_name("Usage Ball Data");
             fs::create_dir_all(&data)?;
+            remote::ensure_agy_profile_dirs(Some(&data));
             let path = data.join("usage-v1.sqlite3");
             store::initialize(&path).map_err(setup_error)?;
             let prefs = settings(&path).map_err(setup_error)?;
@@ -501,6 +566,7 @@ fn main() {
             app.manage(App {
                 zone_item: zone,
                 db: path.clone(),
+                data_dir: data.clone(),
                 refresh: tx,
                 busy: busy.clone(),
                 smoke: smoke.clone(),

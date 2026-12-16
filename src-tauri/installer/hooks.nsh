@@ -10,7 +10,8 @@ Var UsageBallExisting
 
 !macro NSIS_HOOK_POSTINSTALL
   SetShellVarContext all
-  CreateShortCut "$DESKTOP\Usage Ball.lnk" "$INSTDIR\usage-ball.exe" "" "$INSTDIR\app-icon.ico" 0
+  SetOutPath "$INSTDIR"
+  CreateShortCut "$DESKTOP\Usage Ball.lnk" "$INSTDIR\usage-ball.exe" "" "$INSTDIR\usage-ball.exe" 0
   SetShellVarContext current
   ${GetParameters} $0
   ClearErrors

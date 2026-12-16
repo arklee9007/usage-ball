@@ -1,31 +1,26 @@
-// A single scalable outline. Four quarter circles, straight edges and an
-// overlapping centre keep their curvature and one-pixel rim at every aspect ratio.
+// A single scalable outline. One rounded rect for fill and one for the
+// one-pixel rim avoid interior alpha seams and corner artifacts at every stage.
 const D = 92
 const clamp = n => Math.max(0, Math.min(1,n))
 const mix = (a,b,p) => a+(b-a)*p
-const corners = [[-1,-1],[1,-1],[1,1],[-1,1]]
 const translate = (x,y) => 'translate('+x+'px,'+y+'px)'
 function pose(el, transform, alpha=1) {
   el.style.transform=transform
   el.style.opacity=alpha
 }
 export function mount(root, resize) {
-  root.innerHTML=`<svg class="skin" aria-hidden="true" width="100%" height="100%">
-    <g class="paint">
-      ${corners.map(()=>'<path d="M0 0V-1A1 1 0 0 1 1 0Z"/>').join('')}
-      <rect width="1" height="1"/><rect width="1" height="1"/>
-    </g>
-    <g class="rim" fill="none">
-      ${corners.map(()=>'<path vector-effect="non-scaling-stroke" d="M0 -1A1 1 0 0 1 1 0"/>').join('')}
-      ${corners.map(()=>'<path vector-effect="non-scaling-stroke" d="M0 0H1"/>').join('')}
-    </g>
+  root.innerHTML=`<div class="backdrop" aria-hidden="true"></div>
+  <svg class="skin" aria-hidden="true" width="100%" height="100%">
+    <rect class="paint"/>
+    <rect class="rim" fill="none"/>
   </svg>
   <button class="orb" data-action="expand" aria-label="展开胶囊"></button>
   <main class="panel"></main>
   <div class="strip"></div>
   <div class="picker" role="listbox" hidden></div>`
-  const fills=root.querySelector('.paint').children
-  const lines=root.querySelector('.rim').children
+  const backdrop=root.querySelector('.backdrop')
+  const paintRect=root.querySelector('.skin .paint')
+  const rimRect=root.querySelector('.skin .rim')
   const orb=root.querySelector('.orb'), strip=root.querySelector('.strip'), panel=root.querySelector('.panel')
   let W=688, H=500, progress=0, target=0, frame, side=null, pending=Promise.resolve(), animation=0
   let fold=0
@@ -60,20 +55,21 @@ export function mount(root, resize) {
     }
     const r=Math.min(w/2,h/2,mix(D/2,28,b))
     const cx=x+w/2,cy=y+h/2
-    const dx=Math.max(0,w/2-r),dy=Math.max(0,h/2-r)
-    const radius=r-.65
-    for(const [i,[sx,sy]] of corners.entries()) {
-      const t=translate(cx+sx*dx,cy+sy*dy)+' scale('+sx*radius+','+(-sy*radius)+')'
-      fills[i].style.transform=t
-      lines[i].style.transform=t
-      const horiz=i%2===0, len=horiz?dx:dy
-      const start=horiz?translate(cx-dx,cy+sy*(h/2-.65)):translate(cx+sx*(w/2-.65),cy-dy)
-      lines[4+i].style.transform=start+(horiz?'':' rotate(90deg)')+' scaleX('+2*len+')'
+    const rx=Math.max(0,r-.65)
+    const rw=Math.max(0,w-1.3)
+    const rh=Math.max(0,h-1.3)
+    for(const el of [paintRect,rimRect]) {
+      el.setAttribute('x',x+.65)
+      el.setAttribute('y',y+.65)
+      el.setAttribute('width',rw)
+      el.setAttribute('height',rh)
+      el.setAttribute('rx',rx)
+      el.setAttribute('ry',rx)
     }
-    // Cover the interior joins by a fraction of a pixel. Alpha is applied once
-    // to the assembled shape, so these overlaps do not form darker seams.
-    fills[4].style.transform=translate(cx-dx-.5,y+.65)+' scale('+(2*dx+1)+','+(h-1.3)+')'
-    fills[5].style.transform=translate(x+.65,cy-dy-.5)+' scale('+(w-1.3)+','+(2*dy+1)+')'
+    backdrop.style.transform=translate(x,y)
+    backdrop.style.width=w+'px'
+    backdrop.style.height=h+'px'
+    backdrop.style.borderRadius=r+'px'
     pose(orb,translate(dock?cx-D/2:dx0,dock?cy-D/2:dy0)+' scale('+(1-.16*a-.5*dock)+')',clamp(1-2.15*a-1.55*dock))
     pose(strip,translate(0,y+60*b),clamp((a-.32)/.68)*clamp(1-3*fold))
     strip.style.clipPath=a>=1?'none':'inset(0 '+Math.max(0,W-x-w)+'px 0 '+x+'px round 46px)'

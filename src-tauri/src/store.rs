@@ -18,6 +18,17 @@ pub struct Identity {
     pub plan_expires_on: Option<NaiveDate>,
     #[serde(default)]
     pub reset_count: Option<u64>,
+    #[serde(default)]
+    pub profiles: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AgyProfiles {
+    pub terminal: Option<String>,
+    pub desktop: Option<String>,
+    #[serde(default)]
+    pub default: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -77,6 +88,7 @@ pub struct Settings {
     pub sync_minutes: u64,
     pub time_zone: String,
     pub sync_on_start: bool,
+    pub opacity: u8,
 }
 
 impl Default for Settings {
@@ -90,6 +102,7 @@ impl Default for Settings {
             sync_minutes: 15,
             time_zone: String::new(),
             sync_on_start: true,
+            opacity: 80,
         }
     }
 }
@@ -262,6 +275,141 @@ pub fn save_remote(c: &mut Connection, r: &Remote) -> Result<()> {
     Ok(())
 }
 
+fn save_remote_identity_and_quota(
+    tx: &Connection,
+    r: &Remote,
+    active: &mut Remote,
+) -> Result<()> {
+    if let Some(id) = &mut active.identity {
+        let identity_key = format!("identity/{}/{}", r.agent, id.key);
+        if !r.quota_fetched && id.reset_count.is_none() {
+            id.reset_count =
+                get::<Identity>(tx, &identity_key).and_then(|cached| cached.reset_count);
+        }
+        set(tx, &identity_key, id)?;
+        let cache_key = format!("quota/{}/{}", r.agent, id.key);
+        if r.quota_fetched {
+            set(tx, &cache_key, &(r.checked_at, &r.buckets))?;
+            tx.execute(
+                "DELETE FROM kv WHERE key=?1",
+                [format!("quota-corrected/{}/{}", r.agent, id.key)],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub fn save_agy_profiles(c: &mut Connection, results: &[(String, Remote)]) -> Result<()> {
+    save_agy_profiles_inner(c, results, None)
+}
+
+pub fn save_agy_profiles_with_logins(
+    c: &mut Connection,
+    results: &[(String, Remote)],
+    actual_terminal: Option<&(String, String)>,
+    actual_desktop: Option<&(String, String)>,
+) -> Result<()> {
+    save_agy_profiles_inner(c, results, Some((actual_terminal, actual_desktop)))
+}
+
+fn save_agy_profiles_inner(
+    c: &mut Connection,
+    results: &[(String, Remote)],
+    actual_logins: Option<(Option<&(String, String)>, Option<&(String, String)>)>,
+) -> Result<()> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut profiles: AgyProfiles = get(&tx, "agy-profiles").unwrap_or_default();
+    if !results.iter().any(|(p, _)| p == "default") {
+        profiles.default = None;
+    }
+    let mut saved: Vec<(String, Remote)> = Vec::with_capacity(results.len());
+    for (profile, r) in results {
+        let mut active = r.clone();
+        if matches!(profile.as_str(), "terminal" | "desktop") {
+            let pkey = format!("active/agy/{profile}");
+            let previous: Option<Remote> = get(&tx, &pkey);
+            if let Some(id) = previous.as_ref().and_then(|p| p.identity.as_ref()) {
+                let identity_key = format!("identity/agy/{}", id.key);
+                if get::<Identity>(&tx, &identity_key).is_none() {
+                    set(&tx, &identity_key, id)?;
+                }
+            }
+            if active.identity.is_none()
+                && matches!(active.state.as_str(), "offline" | "missing" | "timeout")
+            {
+                active.identity = previous.and_then(|p| p.identity);
+            }
+            save_remote_identity_and_quota(&tx, r, &mut active)?;
+            set(&tx, &pkey, &active)?;
+            if actual_logins.is_none() {
+                let bound = active.identity.as_ref().map(|id| id.key.clone());
+                if profile == "terminal" {
+                    profiles.terminal = bound;
+                } else {
+                    profiles.desktop = bound;
+                }
+            }
+        } else {
+            save_remote_identity_and_quota(&tx, r, &mut active)?;
+            if actual_logins.is_none() {
+                if active.identity.is_some() {
+                    profiles.default = active.identity.as_ref().map(|id| id.key.clone());
+                } else if active.state == "signed-out" {
+                    profiles.default = None;
+                }
+            }
+        }
+        saved.push((profile.clone(), active));
+    }
+    if let Some((actual_terminal, actual_desktop)) = actual_logins {
+        profiles.terminal = actual_terminal.map(|(k, _)| k.clone());
+        profiles.desktop = actual_desktop.map(|(k, _)| k.clone());
+        profiles.default = None;
+        for (key, email) in [actual_terminal, actual_desktop].into_iter().flatten() {
+            let identity_key = format!("identity/agy/{key}");
+            if get::<Identity>(&tx, &identity_key).is_none() {
+                set(
+                    &tx,
+                    &identity_key,
+                    &Identity {
+                        key: key.clone(),
+                        label: email.clone(),
+                        ..Default::default()
+                    },
+                )?;
+            }
+        }
+    }
+    let order = |p: &str| match p {
+        "terminal" => 0,
+        "desktop" => 1,
+        _ => 2,
+    };
+    let primary = saved
+        .iter()
+        .filter(|(_, r)| r.state == "online")
+        .min_by_key(|(p, _)| order(p))
+        .or_else(|| {
+            saved
+                .iter()
+                .filter(|(_, r)| r.identity.is_some())
+                .min_by_key(|(p, _)| order(p))
+        })
+        .or_else(|| {
+            saved
+                .iter()
+                .filter(|(_, r)| r.state != "signed-out")
+                .min_by_key(|(p, _)| order(p))
+        })
+        .or_else(|| saved.first())
+        .map(|(_, r)| r.clone())
+        .unwrap_or_else(|| Remote::new("agy"));
+    set(&tx, "active/agy", &primary)?;
+    set(&tx, "agy-profiles", &profiles)?;
+    tx.commit()?;
+    Ok(())
+}
+
 #[derive(Serialize, Default, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Stats {
@@ -293,6 +441,7 @@ pub struct View {
     attempted_at: Option<i64>,
     quota_at: Option<i64>,
     quota_corrected: bool,
+    quota_estimated: bool,
     local_at: Option<i64>,
     local_source_errors: Option<u32>,
     buckets: Vec<Bucket>,
@@ -312,6 +461,21 @@ pub struct View {
     unassigned: Stats,
     usage_status: String,
     official: Option<OfficialView>,
+    #[serde(default)]
+    agy_profiles: Option<AgyProfiles>,
+}
+
+fn assign_agy_profiles(id: &mut Identity, agy_profiles: &AgyProfiles) {
+    id.profiles.clear();
+    if agy_profiles.terminal.as_deref() == Some(id.key.as_str()) {
+        id.profiles.push("terminal".into());
+    }
+    if agy_profiles.desktop.as_deref() == Some(id.key.as_str()) {
+        id.profiles.push("desktop".into());
+    }
+    if id.profiles.is_empty() && agy_profiles.default.as_deref() == Some(id.key.as_str()) {
+        id.profiles.push("default".into());
+    }
 }
 
 type Official = (i64, i64, i64, i64, bool, BTreeMap<String, i64>);
@@ -424,6 +588,28 @@ impl AgyAccountDetails {
     }
 }
 
+fn restore_if_reset_passed(q: &mut Quota, period: i64, now: i64) -> bool {
+    if q.disabled {
+        return false;
+    }
+    let Some(reset) = q.resets_at.filter(|&r| r > 0 && now >= r) else {
+        return false;
+    };
+    let steps = (now - reset) / period + 1;
+    q.remaining = Some(100.0);
+    q.resets_at = Some(reset + steps * period);
+    true
+}
+
+fn apply_agy_reset_estimation(buckets: &mut [Bucket], now: i64) -> bool {
+    let mut estimated = false;
+    for bucket in buckets {
+        estimated |= restore_if_reset_passed(&mut bucket.short, 5 * 3600, now);
+        estimated |= restore_if_reset_passed(&mut bucket.weekly, 7 * 86400, now);
+    }
+    estimated
+}
+
 pub fn view(
     c: &Connection,
     agent: &str,
@@ -431,6 +617,21 @@ pub fn view(
     selected_account: Option<&str>,
 ) -> Result<View> {
     let active: Option<Remote> = get(c, &format!("active/{agent}"));
+    let agy_profiles: AgyProfiles = if agent == "agy" {
+        get(c, "agy-profiles").unwrap_or_default()
+    } else {
+        AgyProfiles::default()
+    };
+    let active_terminal: Option<Remote> = if agent == "agy" {
+        get(c, "active/agy/terminal")
+    } else {
+        None
+    };
+    let active_desktop: Option<Remote> = if agent == "agy" {
+        get(c, "active/agy/desktop")
+    } else {
+        None
+    };
     let details = if detailed && agent == "agy" {
         agy_account_details(c)
     } else {
@@ -447,17 +648,57 @@ pub fn view(
         if let Some(details) = details.get(&id.key) {
             details.apply(id);
         }
+        if agent == "agy" {
+            assign_agy_profiles(id, &agy_profiles);
+        }
     }
     if let Some(id) = current.as_ref().filter(|_| detailed) {
         accounts.insert(id.key.clone(), id.clone());
     }
     let identity = selected_account
-        .and_then(|key| accounts.get(key).cloned())
+        .filter(|k| !k.is_empty())
+        .and_then(|key| {
+            accounts.get(key).cloned().or_else(|| {
+                let mut id = get::<Identity>(c, &format!("identity/{agent}/{key}"))?;
+                if agent == "agy" {
+                    assign_agy_profiles(&mut id, &agy_profiles);
+                }
+                Some(id)
+            })
+        })
         .or(current);
     let account = identity.as_ref().map_or("", |i| i.key.as_str());
-    let historical = identity.is_some() && current_account.as_deref() != Some(account);
-    let (quota_at, buckets) = get::<(i64, Vec<Bucket>)>(c, &format!("quota/{agent}/{account}"))
+    let is_query_live = |r: Option<&Remote>| {
+        r.is_some_and(|r| {
+            r.identity.as_ref().map(|id| id.key.as_str()) == Some(account)
+                && r.state != "signed-out"
+        })
+    };
+    let is_live = current_account.as_deref() == Some(account)
+        || (agent == "agy"
+            && (agy_profiles.terminal.as_deref() == Some(account)
+                || agy_profiles.desktop.as_deref() == Some(account)
+                || agy_profiles.default.as_deref() == Some(account)
+                || is_query_live(active_terminal.as_ref())
+                || is_query_live(active_desktop.as_ref())));
+    let historical = identity.is_some() && !is_live;
+    let active_for_account = if agent == "agy" && !historical {
+        [active_terminal.as_ref(), active_desktop.as_ref(), active.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|r| r.identity.as_ref().map(|id| id.key.as_str()) == Some(account))
+            .cloned()
+            .or_else(|| active.clone())
+    } else {
+        active.clone()
+    };
+    let (quota_at, mut buckets) = get::<(i64, Vec<Bucket>)>(c, &format!("quota/{agent}/{account}"))
         .map_or((None, vec![]), |(ts, b)| (Some(ts), b));
+    let quota_estimated = if historical && agent == "agy" {
+        apply_agy_reset_estimation(&mut buckets, Utc::now().timestamp())
+    } else {
+        false
+    };
     let quota_corrected = get(c, &format!("quota-corrected/{agent}/{account}")).unwrap_or(false);
     let zone = get::<Settings>(c, "settings").and_then(|s| s.time_zone.parse::<chrono_tz::Tz>().ok());
     let calendar_day = |dt: chrono::DateTime<Utc>| match zone {
@@ -600,7 +841,7 @@ pub fn view(
             }
         },
     );
-    let usage_status = active
+    let usage_status = active_for_account
         .as_ref()
         .map(|r| r.usage_status.clone())
         .unwrap_or_else(|| "pending".into());
@@ -609,7 +850,7 @@ pub fn view(
         state: if historical {
             "historical".into()
         } else {
-            active.as_ref().map(|r| r.state.clone()).unwrap_or_else(|| {
+            active_for_account.as_ref().map(|r| r.state.clone()).unwrap_or_else(|| {
                 if agent == "claude" {
                     "placeholder".into()
                 } else {
@@ -624,10 +865,11 @@ pub fn view(
         attempted_at: if historical {
             None
         } else {
-            active.map(|r| r.checked_at)
+            active_for_account.map(|r| r.checked_at)
         },
         quota_at,
         quota_corrected,
+        quota_estimated,
         local_at: get(c, "local-at"),
         local_source_errors: get(c, "local-errors"),
         buckets,
@@ -650,6 +892,7 @@ pub fn view(
         unassigned,
         official,
         usage_status,
+        agy_profiles: (agent == "agy").then_some(agy_profiles),
     })
 }
 
@@ -825,5 +1068,249 @@ mod tests {
         let v = view(&c, "codex", true, None).unwrap();
         assert_eq!(v.total.tokens, 75);
         assert_eq!(v.official.unwrap().other, None);
+    }
+
+    #[test]
+    fn non_current_agy_account_estimates_restored_quota_when_reset_passes() {
+        let mut c = memory();
+        let now = Utc::now().timestamp();
+        let mut a = account("agy", "account-a", 15.0);
+        a.buckets = vec![
+            Bucket {
+                name: "Gemini Models".into(),
+                short: Quota {
+                    remaining: Some(20.0),
+                    resets_at: Some(now - 600),
+                    disabled: false,
+                },
+                weekly: Quota {
+                    remaining: Some(15.0),
+                    resets_at: Some(now - 120),
+                    disabled: false,
+                },
+            },
+            Bucket {
+                name: "Claude and GPT models".into(),
+                short: Quota {
+                    remaining: Some(50.0),
+                    resets_at: Some(now + 3600),
+                    disabled: false,
+                },
+                weekly: Quota {
+                    remaining: Some(30.0),
+                    resets_at: Some(now - 60),
+                    disabled: false,
+                },
+            },
+        ];
+        save_remote(&mut c, &a).unwrap();
+
+        let b = account("agy", "account-b", 72.0);
+        save_remote(&mut c, &b).unwrap();
+
+        let v = view(&c, "agy", true, Some("account-a")).unwrap();
+        assert!(v.historical);
+        assert!(v.quota_estimated);
+        assert_eq!(v.buckets[0].short.remaining, Some(100.0));
+        assert!(v.buckets[0].short.resets_at.unwrap() > now);
+        assert_eq!(v.buckets[0].weekly.remaining, Some(100.0));
+        assert!(v.buckets[0].weekly.resets_at.unwrap() > now);
+        // Claude/GPT short has not reset yet, weekly has reset.
+        assert_eq!(v.buckets[1].short.remaining, Some(50.0));
+        assert_eq!(v.buckets[1].weekly.remaining, Some(100.0));
+        assert!(v.buckets[1].weekly.resets_at.unwrap() > now);
+
+        // Real login & sync overwrites with official values.
+        a.checked_at = now + 10;
+        a.buckets[0].short.remaining = Some(88.0);
+        a.buckets[0].weekly.remaining = Some(91.0);
+        save_remote(&mut c, &a).unwrap();
+
+        let live = view(&c, "agy", true, None).unwrap();
+        assert!(!live.historical);
+        assert!(!live.quota_estimated);
+        assert_eq!(live.buckets[0].short.remaining, Some(88.0));
+        assert_eq!(live.buckets[0].weekly.remaining, Some(91.0));
+    }
+
+    #[test]
+    fn dual_profile_agy_merges_by_email_and_tracks_profile_badges() {
+        let mut c = memory();
+        let hist = account("agy", "acct_hist", 15.0);
+        save_remote(&mut c, &hist).unwrap();
+
+        let term = account("agy", "acct_term", 64.0);
+        let desk = account("agy", "acct_desk", 82.0);
+        save_agy_profiles(
+            &mut c,
+            &[("terminal".into(), term), ("desktop".into(), desk)],
+        )
+        .unwrap();
+
+        let v_term = view(&c, "agy", true, Some("acct_term")).unwrap();
+        assert!(!v_term.historical);
+        assert_eq!(v_term.state, "online");
+        assert_eq!(v_term.buckets[0].weekly.remaining, Some(64.0));
+        assert_eq!(v_term.accounts.len(), 3);
+        let by_key: BTreeMap<String, Vec<String>> = v_term
+            .accounts
+            .iter()
+            .map(|a| (a.key.clone(), a.profiles.clone()))
+            .collect();
+        assert_eq!(by_key["acct_term"], vec!["terminal"]);
+        assert_eq!(by_key["acct_desk"], vec!["desktop"]);
+        assert!(by_key["acct_hist"].is_empty());
+
+        // Desktop profile is live, not historical, and capsule (detailed=false) sees its quota.
+        let v_desk = view(&c, "agy", false, Some("acct_desk")).unwrap();
+        assert!(!v_desk.historical);
+        assert_eq!(v_desk.state, "online");
+        assert_eq!(v_desk.buckets[0].weekly.remaining, Some(82.0));
+
+        // Historical account stays historical.
+        let v_hist = view(&c, "agy", true, Some("acct_hist")).unwrap();
+        assert!(v_hist.historical);
+        assert_eq!(v_hist.state, "historical");
+
+        // Both profiles logged into the same account merge into one row with both badges.
+        let shared_a = account("agy", "acct_term", 55.0);
+        let shared_b = account("agy", "acct_term", 55.0);
+        save_agy_profiles(
+            &mut c,
+            &[("terminal".into(), shared_a), ("desktop".into(), shared_b)],
+        )
+        .unwrap();
+        let v_shared = view(&c, "agy", true, Some("acct_term")).unwrap();
+        let shared_row = v_shared
+            .accounts
+            .iter()
+            .find(|a| a.key == "acct_term")
+            .unwrap();
+        assert_eq!(shared_row.profiles, vec!["terminal", "desktop"]);
+    }
+
+    #[test]
+    fn single_account_desktop_only_and_terminal_only_cases_work() {
+        let signed_out = || {
+            let mut r = Remote::new("agy");
+            r.state = "signed-out".into();
+            r
+        };
+
+        // 1. Default login only (both terminal & desktop empty)
+        let mut c = memory();
+        let def = account("agy", "acct_def", 70.0);
+        save_agy_profiles(
+            &mut c,
+            &[
+                ("terminal".into(), signed_out()),
+                ("desktop".into(), signed_out()),
+                ("default".into(), def),
+            ],
+        )
+        .unwrap();
+        let v_def = view(&c, "agy", true, None).unwrap();
+        assert_eq!(v_def.state, "online");
+        assert!(!v_def.historical);
+        assert_eq!(v_def.identity.as_ref().unwrap().profiles, vec!["default"]);
+        let ap = v_def.agy_profiles.as_ref().unwrap();
+        assert_eq!(ap.terminal, None);
+        assert_eq!(ap.desktop, None);
+        assert_eq!(ap.default.as_deref(), Some("acct_def"));
+
+        // 2. Desktop-only (terminal empty)
+        let mut c = memory();
+        let desk = account("agy", "acct_desk", 88.0);
+        save_agy_profiles(
+            &mut c,
+            &[
+                ("terminal".into(), signed_out()),
+                ("desktop".into(), desk),
+                ("default".into(), signed_out()),
+            ],
+        )
+        .unwrap();
+        let v_desk = view(&c, "agy", true, None).unwrap();
+        assert_eq!(v_desk.state, "online");
+        assert!(!v_desk.historical);
+        assert_eq!(v_desk.buckets[0].weekly.remaining, Some(88.0));
+        assert_eq!(v_desk.identity.as_ref().unwrap().profiles, vec!["desktop"]);
+        let ap = v_desk.agy_profiles.as_ref().unwrap();
+        assert_eq!(ap.terminal, None);
+        assert_eq!(ap.desktop.as_deref(), Some("acct_desk"));
+
+        // 3. Terminal-only (desktop empty)
+        let mut c = memory();
+        let term = account("agy", "acct_term", 91.0);
+        save_agy_profiles(
+            &mut c,
+            &[
+                ("terminal".into(), term),
+                ("desktop".into(), signed_out()),
+                ("default".into(), signed_out()),
+            ],
+        )
+        .unwrap();
+        let v_term = view(&c, "agy", true, None).unwrap();
+        assert_eq!(v_term.state, "online");
+        assert!(!v_term.historical);
+        assert_eq!(v_term.buckets[0].weekly.remaining, Some(91.0));
+        assert_eq!(v_term.identity.as_ref().unwrap().profiles, vec!["terminal"]);
+        let ap = v_term.agy_profiles.as_ref().unwrap();
+        assert_eq!(ap.terminal.as_deref(), Some("acct_term"));
+        assert_eq!(ap.desktop, None);
+    }
+
+    #[test]
+    fn actual_logins_control_badges_while_dual_profile_keeps_live_quota() {
+        let mut c = memory();
+        let term = account("agy", "acct_2026", 75.0);
+        let desk = account("agy", "acct_9007", 90.0);
+        let actual_term = ("acct_2026".to_string(), "tisunset2026@gmail.com".to_string());
+        let actual_desk = ("acct_2026".to_string(), "tisunset2026@gmail.com".to_string());
+
+        // Both actual terminal and actual desktop are 2026; 9007 only provides live quota.
+        save_agy_profiles_with_logins(
+            &mut c,
+            &[("terminal".into(), term.clone()), ("desktop".into(), desk.clone())],
+            Some(&actual_term),
+            Some(&actual_desk),
+        )
+        .unwrap();
+
+        let v_2026 = view(&c, "agy", true, Some("acct_2026")).unwrap();
+        let by_key: BTreeMap<String, Vec<String>> = v_2026
+            .accounts
+            .iter()
+            .map(|a| (a.key.clone(), a.profiles.clone()))
+            .collect();
+        assert_eq!(by_key["acct_2026"], vec!["terminal", "desktop"]);
+        assert!(by_key["acct_9007"].is_empty());
+
+        // 9007 still has live quota (not historical) even with no badge.
+        let v_9007 = view(&c, "agy", true, Some("acct_9007")).unwrap();
+        assert!(!v_9007.historical);
+        assert_eq!(v_9007.state, "online");
+        assert_eq!(v_9007.buckets[0].weekly.remaining, Some(90.0));
+        assert!(v_9007.identity.as_ref().unwrap().profiles.is_empty());
+
+        // When desktop app later logs into 9007, 9007 gets desktop badge and 2026 keeps terminal.
+        let actual_desk_9007 = ("acct_9007".to_string(), "arklee9007@gmail.com".to_string());
+        save_agy_profiles_with_logins(
+            &mut c,
+            &[("terminal".into(), term), ("desktop".into(), desk)],
+            Some(&actual_term),
+            Some(&actual_desk_9007),
+        )
+        .unwrap();
+
+        let v_after = view(&c, "agy", true, Some("acct_2026")).unwrap();
+        let by_key_after: BTreeMap<String, Vec<String>> = v_after
+            .accounts
+            .iter()
+            .map(|a| (a.key.clone(), a.profiles.clone()))
+            .collect();
+        assert_eq!(by_key_after["acct_2026"], vec!["terminal"]);
+        assert_eq!(by_key_after["acct_9007"], vec!["desktop"]);
     }
 }
