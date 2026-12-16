@@ -6,58 +6,58 @@ Usage Ball is a floating Windows desktop widget for checking remaining quota, to
 
 ## Features
 
-- **Three views.** Click the orb to see six quota rings. Click the middle third of the strip to open the dashboard or either outer third to return to the orb. The dashboard arrow returns to the strip and × returns to the orb. Both expanded views stay open when you click another app.
-- **Moving and docking.** Drag the orb, strip or dashboard title bar to move it. Drag any view to a screen edge to tuck it away. Hover over the exposed edge to reveal it. Move the pointer away to tuck it back in, or drag it away from the edge to undock.
-- **Size and appearance.** The orb stays at 92×92 logical pixels. Drag either side to change the shared width of the strip and dashboard. Drag the dashboard’s bottom edge or corners to change its height. The minimum sizes are 688×92 and 688×500. Your sizes persist across restarts. Right-click any view to sync now, open sync settings, choose a time zone, switch themes or quit.
-- **Quotas and accounts.** See usage windows, reset times, plan details, and the number of Codex quota reset cards when reported by the service. Switch the view between your current and historical accounts. The Claude Code tab is reserved for future integration.
-- **Usage history and project snapshots.** Browse local token records, an activity heatmap, estimated API-equivalent costs, and project activity by local folder.
-- **Sync and desktop settings.** Sync manually, on a schedule, or on app launch. Configure launch at Windows sign-in, dashboard pinning, and light or dark mode.
-
-### Display and sync in v2.0.0
-
-Views and menus open to the left by default and to the right when space on the left runs out. The strip shows Codex, Antigravity and Claude in that order. Each ring has separate lines for remaining quota and the local reset countdown. Percentages update on sync.
-
-Sync defaults to 15 minutes. Choose 1, 5 or 15 minutes, 1, 3, 6 or 12 hours, or daily. **The impact of frequent syncing on official APIs is uncertain. We recommend an interval of at least 15 minutes.** The app retries once after a timeout or connection failure and displays the last successful quota update. You can also sync manually.
-
-Sync settings use the system time zone by default. Choose a zone such as Beijing for reset times, sync timestamps, history and local daily totals. Official UTC daily aggregates retain their original reporting period.
+- **Three display stages.**
+  1. **Stage 1 · Orb (92×92):** Shows the primary remaining quota percentage for the active agent. Click to expand into the capsule.
+  2. **Stage 2 · Six-ring capsule (688×92):** Displays short and weekly quota rings plus local reset countdowns for Codex (green rings), Antigravity, and Claude. Click the middle area to open the dashboard, or either end to return to the orb.
+  3. **Stage 3 · Full dashboard (688×500+):** Browse quotas, usage history, project snapshots, and sync settings. Click the up arrow to return to the strip or × to return to the orb. Both expanded views stay open when you click another app.
+- **Glass opacity slider & presets (v2.1.0).** Adjust background opacity continuously from **40% to 100%** or use the **40 / 60 / 80 / 100** quick presets in the dashboard header. Preferences persist locally.
+- **Dual Antigravity profiles & Terminal/Desktop badges (v2.1.0).** Manage both CLI (`终端` / Terminal) and desktop (`桌面` / Desktop) logins side by side with clear badges in the membership card and account picker. Syncing refreshes both profiles while preserving your selected account.
+- **Stutter-free rendering (v2.1.0).** Unified single-layer rounded-rect fill and rim eliminate interior alpha seams and frame stutter during stage transitions and window resizing.
+- **Moving & edge docking.** Drag the orb, capsule, or dashboard title bar to move it. The orb docks to any screen edge or corner; the capsule and dashboard dock to top/bottom edges as a slim bar that pops out on hover (can be toggled via right-click menu or Sync settings).
+- **Email privacy eye toggle.** Toggle full email visibility in the membership card (masking keeps only the last 4 characters) across both Codex and Antigravity account views and lists.
+- **Quick time zone cycle & context menu.** Right-click any stage to sync now, open sync settings, toggle stage 2/3 docking, cycle time zones (System, Beijing, Tokyo, New York, Los Angeles, London), switch light/dark themes, or quit. Sync settings also support UTC. Reset times, sync timestamps, history, and local daily totals update together.
+- **Quotas, usage history & project snapshots.** Inspect usage windows, reset times, plan details, Codex quota reset card counts, local token logs, a 21-day activity heatmap, estimated API-equivalent costs, and per-folder project activity.
+- **Sync & startup options.** Sync defaults to every 15 minutes (1, 5, 15 min, 1, 3, 6, 12 hours, or daily) with automatic timeout retry, sync on launch, Windows sign-in autostart, and window pinning. **The impact of frequent syncing on official APIs is uncertain. We recommend an interval of at least 15 minutes.**
 
 ## iPhone widget
 
-When the iCloud Drive folder exists, each online sync exports account labels, remaining quotas and timestamps to `AgentWidget/agent-usage.json`. In Scriptable, bookmark the folder as `AgentWidget` and use the [widget script](widget/usage-ball-widget.js).
+When the iCloud Drive folder exists, each online sync exports account labels, remaining quotas (with green Codex rings), and timestamps to `AgentWidget/agent-usage.json`. In Scriptable, bookmark the folder as `AgentWidget` and use the [widget script](widget/usage-ball-widget.js).
 
-## Screenshots (previous interface)
+## Screenshots (v2.1.0)
 
-Usage dashboard (sample data)
+### Stage 1 · Floating Orb
 
-![Dashboard showing Codex membership, quotas, and token activity](docs/screenshots/dashboard.png)
+![Stage 1 floating orb displaying remaining quota percentage](docs/screenshots/stage1-ball.png)
 
-Desktop orb (sample data)
+### Stage 2 · Six-Ring Capsule
 
-![Floating orb displaying the remaining quota percentage](docs/screenshots/orb.png)
+![Stage 2 six-ring capsule showing Codex, Antigravity, and Claude quotas and countdowns](docs/screenshots/stage2-capsule.png)
 
-Sync settings (sample data)
+### Stage 3 · Full Dashboard (Dark & Light)
 
-![Sync interval, sync on launch, and sync status](docs/screenshots/sync-settings.png)
+![Stage 3 dashboard in dark mode showing Antigravity dual badges and opacity slider](docs/screenshots/stage3-panel-dark.png)
 
-Frames from the water-drop docking and restore animation
+![Stage 3 dashboard in light mode showing Codex quotas, reset count, and token activity](docs/screenshots/stage3-panel-light.png)
 
-![The orb tucks into the screen edge like a water drop and pops out on hover](docs/screenshots/water-drop-docking.png)
+### Glass Opacity Comparison (40% vs 100%)
 
-Orb close-up
+![Glass opacity 40% frosted vs 100% solid comparison](docs/screenshots/opacity-40-vs-100.png)
 
-![The orb at its original size, with magnified edges on dark and light backgrounds](docs/screenshots/orb-close-up.png)
+### Dual Account Terminal & Desktop Badges
+
+![Membership card and account picker showing Terminal and Desktop badges and email eye toggle](docs/screenshots/dual-badges.png)
 
 ## Download
 
 | Platform | Installer | Download |
 | --- | --- | --- |
-| Windows 10 / 11 (x64) | `Usage-Ball-2.0.0-x64-setup.exe` (NSIS) | [v2.0.0 Release](https://github.com/arklee9007/usage-ball/releases/tag/v2.0.0) · [All releases](https://github.com/arklee9007/usage-ball/releases) |
+| Windows 10 / 11 (x64) | `Usage-Ball-2.1.0-x64-setup.exe` (NSIS) | [v2.1.0 Release](https://github.com/arklee9007/usage-ball/releases/tag/v2.1.0) · [All releases](https://github.com/arklee9007/usage-ball/releases) |
 
 Windows 10 / 11 64-bit (x64, Intel / AMD) only. No macOS version, and no build for ARM-based Windows (e.g. Snapdragon) either.
 
 ## Install
 
-1. Download the `.exe` from the release's **Assets**, double-click it, and accept the Windows administrator prompt.
+1. Download `Usage-Ball-2.1.0-x64-setup.exe` from the release's **Assets**, double-click it, and accept the Windows administrator prompt.
 2. Keep the default installation path or browse to another folder. Setup installs WebView2 if needed. On first install, the wizard asks whether to launch Usage Ball at Windows sign-in.
 3. Usage Ball is ready when setup finishes. Launch it from the installer or double-click the **Usage Ball** desktop shortcut.
 
@@ -65,9 +65,9 @@ The installer is unsigned, so Windows SmartScreen may warn about an unknown publ
 
 ## Get started in three steps
 
-1. Open **Usage Ball** and click the orb, then click the middle of the strip to open the dashboard. Use the up arrow to return to the strip or × to return directly to the orb.
-2. Select **Codex** or **Antigravity**, sign in to the corresponding local CLI, and click **立即同步** (Sync now).
-3. Browse **额度** (Quotas), **消耗历史** (Usage history), and **项目快照** (Project snapshots). Use **同步设置** (Sync settings) to change automatic sync or launch at Windows sign-in.
+1. Open **Usage Ball** and click the orb to expand the capsule, then click the middle of the strip to open the dashboard. Use the up arrow to return to the strip or × to return directly to the orb.
+2. Select **Codex** or **Antigravity**, sign in to the corresponding local CLI (or Antigravity terminal/desktop profile), and click **立即同步** (Sync now).
+3. Browse **额度** (Quotas), **消耗历史** (Usage history), and **项目快照** (Project snapshots). Adjust **opacity (40%–100%)** at the top, click the eye icon to mask/unmask your email, or right-click to cycle time zones, themes, and docking.
 
 Session imports and the usage database stay on your machine. Online sync uses existing CLI sign-ins to read official quota information. If an older Codex app-server omits the reset card count, the app can make a read-only request to the official ChatGPT service using the existing sign-in for the same workspace. [Full user guide (Chinese)](docs/usage.md)
 
@@ -86,7 +86,7 @@ Find the Windows x64 NSIS installer in `src-tauri/target/release/bundle/nsis/`. 
 
 ## Versioning
 
-The current version is **2.0.0**. Stable releases use `MAJOR.MINOR.PATCH` for incompatible changes, backward-compatible features, and fixes, respectively. See the [versioning policy](VERSIONING.md) for upgrades and rollbacks and the [changelog](CHANGELOG.md) for release history.
+The current version is **2.1.0**. Stable releases use `MAJOR.MINOR.PATCH` for incompatible changes, backward-compatible features, and fixes, respectively. See the [versioning policy](VERSIONING.md) for upgrades and rollbacks and the [changelog](CHANGELOG.md) for release history.
 
 ## Contributing
 
