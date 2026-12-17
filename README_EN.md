@@ -10,6 +10,9 @@ Usage Ball is a floating Windows desktop widget for checking remaining quota, to
   1. **Stage 1 · Orb (92×92):** Shows the primary remaining quota percentage for the active agent. Click to expand into the capsule.
   2. **Stage 2 · Six-ring capsule (688×92):** Displays short and weekly quota rings plus local reset countdowns for Codex (green rings), Antigravity, and Claude. Click the middle area to open the dashboard, or either end to return to the orb.
   3. **Stage 3 · Full dashboard (688×500+):** Browse quotas, usage history, project snapshots, and sync settings. Click the up arrow to return to the strip or × to return to the orb. Both expanded views stay open when you click another app.
+- **New brand logo & wordmark (v2.2.0).** Deep-purple ocean glass sphere with a disconnected light-violet outer ring and a frameless transparent desktop/taskbar icon. The in-app `UsageBall` wordmark uses a light-weight font at 100% opacity with theme-aware gradients and fixed `g` descender clipping.
+- **Unified three-card dashboard body (v2.2.0).** Keeps the top ring section unchanged while unifying the content below into three cards: Membership (plan + expiry), Quotas & Usage (with weekly tokens merged into the usage row, duplicate cards removed, per-model API-equivalent cost estimation, and concise hover tooltips), and Token Activity Heatmap.
+- **Manual expiry / renewal editing (v2.2.0).** Edit fixed expiration dates or monthly auto-advancing renewal days in Sync settings when the API does not provide an expiry date, with fixed clipping on the "账号到期 / 续费" section heading.
 - **Glass opacity slider & presets (v2.1.0).** Adjust background opacity continuously from **40% to 100%** or use the **40 / 60 / 80 / 100** quick presets in the dashboard header. Preferences persist locally.
 - **Dual Antigravity profiles & Terminal/Desktop badges (v2.1.0).** Manage both CLI (`终端` / Terminal) and desktop (`桌面` / Desktop) logins side by side with clear badges in the membership card and account picker. Syncing refreshes both profiles while preserving your selected account.
 - **Stutter-free rendering (v2.1.0).** Unified single-layer rounded-rect fill and rim eliminate interior alpha seams and frame stutter during stage transitions and window resizing.
@@ -23,7 +26,7 @@ Usage Ball is a floating Windows desktop widget for checking remaining quota, to
 
 When the iCloud Drive folder exists, each online sync exports account labels, remaining quotas (with green Codex rings), and timestamps to `AgentWidget/agent-usage.json`. In Scriptable, bookmark the folder as `AgentWidget` and use the [widget script](widget/usage-ball-widget.js).
 
-## Screenshots (v2.1.0)
+## Screenshots (v2.2.0)
 
 ### Stage 1 · Floating Orb
 
@@ -51,13 +54,13 @@ When the iCloud Drive folder exists, each online sync exports account labels, re
 
 | Platform | Installer | Download |
 | --- | --- | --- |
-| Windows 10 / 11 (x64) | `Usage-Ball-2.1.0-x64-setup.exe` (NSIS) | [v2.1.0 Release](https://github.com/arklee9007/usage-ball/releases/tag/v2.1.0) · [All releases](https://github.com/arklee9007/usage-ball/releases) |
+| Windows 10 / 11 (x64) | `Usage-Ball-2.2.0-x64-setup.exe` (NSIS) | [v2.2.0 Release](https://github.com/arklee9007/usage-ball/releases/tag/v2.2.0) · [All releases](https://github.com/arklee9007/usage-ball/releases) |
 
 Windows 10 / 11 64-bit (x64, Intel / AMD) only. No macOS version, and no build for ARM-based Windows (e.g. Snapdragon) either.
 
 ## Install
 
-1. Download `Usage-Ball-2.1.0-x64-setup.exe` from the release's **Assets**, double-click it, and accept the Windows administrator prompt.
+1. Download `Usage-Ball-2.2.0-x64-setup.exe` from the release's **Assets**, double-click it, and accept the Windows administrator prompt.
 2. Keep the default installation path or browse to another folder. Setup installs WebView2 if needed. On first install, the wizard asks whether to launch Usage Ball at Windows sign-in.
 3. Usage Ball is ready when setup finishes. Launch it from the installer or double-click the **Usage Ball** desktop shortcut.
 
@@ -86,7 +89,7 @@ Find the Windows x64 NSIS installer in `src-tauri/target/release/bundle/nsis/`. 
 
 ## Versioning
 
-The current version is **2.1.0**. Stable releases use `MAJOR.MINOR.PATCH` for incompatible changes, backward-compatible features, and fixes, respectively. See the [versioning policy](VERSIONING.md) for upgrades and rollbacks and the [changelog](CHANGELOG.md) for release history.
+The current version is **2.2.0**. Stable releases use `MAJOR.MINOR.PATCH` for incompatible changes, backward-compatible features, and fixes, respectively. See the [versioning policy](VERSIONING.md) for upgrades and rollbacks and the [changelog](CHANGELOG.md) for release history.
 
 ## Contributing
 

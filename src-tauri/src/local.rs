@@ -168,6 +168,56 @@ fn codex_cost(model: &str, u: Usage) -> Option<f64> {
     )
 }
 
+fn agy_transcript_cost(
+    model: &str,
+    input: i64,
+    cache_read: i64,
+    output: i64,
+    thinking: i64,
+) -> Option<f64> {
+    let m = model.trim().to_ascii_lowercase();
+    if m.starts_with("gpt-") {
+        return codex_cost(
+            &m,
+            Usage {
+                input: input + cache_read,
+                cached: cache_read,
+                write: 0,
+                output: output + thinking,
+                total: input + cache_read + output + thinking,
+            },
+        );
+    }
+    // Conservative public API pricing (USD per 1M tokens) for published standard models only.
+    // Preview or internal models without published pricing return None.
+    let (in_rate, cache_rate, out_rate) = if m.starts_with("gemini-2.5-pro") {
+        (1.25, 0.3125, 10.0)
+    } else if m.starts_with("gemini-2.5-flash") {
+        (0.15, 0.0375, 0.60)
+    } else if m.starts_with("gemini-2.0-flash") {
+        (0.10, 0.025, 0.40)
+    } else if m.starts_with("claude-opus-4") {
+        (15.0, 1.50, 75.0)
+    } else if m.starts_with("claude-sonnet-4")
+        || m.starts_with("claude-3-7-sonnet")
+        || m.starts_with("claude-3-5-sonnet")
+    {
+        (3.0, 0.30, 15.0)
+    } else {
+        return None;
+    };
+    let total_out = output.max(0) + thinking.max(0);
+    let total_in = input.max(0);
+    let total_cache = cache_read.max(0);
+    if total_in + total_cache + total_out == 0 {
+        return None;
+    }
+    Some(
+        (total_in as f64 * in_rate + total_cache as f64 * cache_rate + total_out as f64 * out_rate)
+            / 1_000_000.0,
+    )
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Cursor {
     offset: u64,
@@ -614,10 +664,19 @@ fn agy_transcript(
             continue;
         };
         let id = agy_key("cli", cascade, step);
-        let total = tokens(&row, "input_tokens")
-            + tokens(&row, "cache_read_tokens")
-            + tokens(&row, "output_tokens")
-            + tokens(&row, "thinking_tokens");
+        let input_tokens = tokens(&row, "input_tokens");
+        let cache_read_tokens = tokens(&row, "cache_read_tokens");
+        let output_tokens = tokens(&row, "output_tokens");
+        let thinking_tokens = tokens(&row, "thinking_tokens");
+        let total = input_tokens + cache_read_tokens + output_tokens + thinking_tokens;
+        let model_name = get_str(&row, "model");
+        let cost = agy_transcript_cost(
+            model_name,
+            input_tokens,
+            cache_read_tokens,
+            output_tokens,
+            thinking_tokens,
+        );
         let account = agy_turn_account(turns, ts).unwrap_or("");
         store::append(
             db,
@@ -631,9 +690,9 @@ fn agy_transcript(
                     "agy-cli-log"
                 },
                 ts,
-                model: get_str(&row, "model"),
+                model: model_name,
                 tokens: total,
-                cost: None,
+                cost,
                 project,
             },
         )?;
@@ -808,5 +867,15 @@ mod tests {
         candidates.push(agy_log_turns(&second, date).pop().unwrap().1);
         assert!(agy_turn_account(&candidates, start + 5).is_none());
         assert!(agy_log_turns(&format!("{first}{second}"), date).is_empty());
+    }
+
+    #[test]
+    fn agy_transcript_cost_only_prices_published_models() {
+        let son = agy_transcript_cost("claude-sonnet-4-5", 1_000_000, 1_000_000, 100_000, 0).unwrap();
+        assert!((son - 4.80).abs() < 1e-9);
+        let gem = agy_transcript_cost("gemini-2.5-flash", 1_000_000, 0, 1_000_000, 0).unwrap();
+        assert!((gem - 0.75).abs() < 1e-9);
+        assert!(agy_transcript_cost("gemini-4-hydrogen-high", 1_000_000, 0, 100_000, 0).is_none());
+        assert!(agy_transcript_cost("claude-opus-5-5-high", 1_000_000, 0, 100_000, 0).is_none());
     }
 }

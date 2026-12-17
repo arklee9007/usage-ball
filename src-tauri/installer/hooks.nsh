@@ -11,7 +11,8 @@ Var UsageBallExisting
 !macro NSIS_HOOK_POSTINSTALL
   SetShellVarContext all
   SetOutPath "$INSTDIR"
-  CreateShortCut "$DESKTOP\Usage Ball.lnk" "$INSTDIR\usage-ball.exe" "" "$INSTDIR\usage-ball.exe" 0
+  CreateShortCut "$DESKTOP\Usage Ball.lnk" "$INSTDIR\usage-ball.exe" "" "$INSTDIR\app-icon.ico" 0
+  System::Call 'Shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
   SetShellVarContext current
   ${GetParameters} $0
   ClearErrors

@@ -22,6 +22,156 @@ pub struct Identity {
     pub profiles: Vec<String>,
 }
 
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualExpiry {
+    pub mode: String, // "monthly" | "fixed" | "none"
+    #[serde(default)]
+    pub date: Option<NaiveDate>,
+    #[serde(default)]
+    pub day: Option<u8>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountExpiryItem {
+    pub agent: String,
+    pub key: String,
+    pub label: String,
+    pub alias: Option<String>,
+    pub api_expires_on: Option<NaiveDate>,
+    pub resolved_expires_on: Option<NaiveDate>,
+    pub manual: Option<ManualExpiry>,
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (ny, nm) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    NaiveDate::from_ymd_opt(ny, nm, 1)
+        .and_then(|d| d.pred_opt())
+        .map(|d| d.day())
+        .unwrap_or(28)
+}
+
+pub fn resolve_manual_expiry(rule: &ManualExpiry, today: NaiveDate) -> Option<NaiveDate> {
+    match rule.mode.as_str() {
+        "fixed" => rule.date,
+        "monthly" => {
+            let day = rule
+                .day
+                .map(|d| d.clamp(1, 31) as u32)
+                .or_else(|| rule.date.map(|d| d.day()))?;
+            if let Some(anchor) = rule.date.filter(|&d| d >= today) {
+                return Some(anchor);
+            }
+            let (mut y, mut m) = match rule.date {
+                Some(anchor) => (anchor.year(), anchor.month()),
+                None => (today.year(), today.month()),
+            };
+            for _ in 0..2400 {
+                let d = day.min(days_in_month(y, m));
+                let candidate = NaiveDate::from_ymd_opt(y, m, d)?;
+                if candidate >= today {
+                    return Some(candidate);
+                }
+                if m == 12 {
+                    y += 1;
+                    m = 1;
+                } else {
+                    m += 1;
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+pub fn default_manual_expiry(_agent: &str, _id: &Identity) -> Option<ManualExpiry> {
+    None
+}
+
+pub fn manual_expiries(c: &Connection) -> BTreeMap<String, ManualExpiry> {
+    get(c, "manual-expiry").unwrap_or_default()
+}
+
+pub fn set_manual_expiry(
+    c: &mut Connection,
+    agent: &str,
+    key: &str,
+    rule: ManualExpiry,
+) -> Result<()> {
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut map: BTreeMap<String, ManualExpiry> = get(&tx, "manual-expiry").unwrap_or_default();
+    map.insert(format!("{agent}/{key}"), rule);
+    set(&tx, "manual-expiry", &map)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn effective_manual_expiry(
+    map: &BTreeMap<String, ManualExpiry>,
+    agent: &str,
+    id: &Identity,
+) -> Option<ManualExpiry> {
+    map.get(&format!("{agent}/{}", id.key))
+        .cloned()
+        .or_else(|| default_manual_expiry(agent, id))
+}
+
+fn apply_manual_expiry(
+    map: &BTreeMap<String, ManualExpiry>,
+    agent: &str,
+    id: &mut Identity,
+    today: NaiveDate,
+) {
+    if id.plan_expires_on.is_none() {
+        id.plan_expires_on = effective_manual_expiry(map, agent, id)
+            .as_ref()
+            .and_then(|rule| resolve_manual_expiry(rule, today));
+    }
+}
+
+pub fn expiry_accounts(c: &Connection) -> Result<Vec<AccountExpiryItem>> {
+    let manual_map = manual_expiries(c);
+    let agy_details = agy_account_details(c);
+    let today = Local::now().date_naive();
+    let mut out = Vec::new();
+    for agent in ["codex", "agy"] {
+        let mut map = accounts(c, agent)?;
+        if let Some(active) = get::<Remote>(c, &format!("active/{agent}")).and_then(|r| r.identity)
+        {
+            map.insert(active.key.clone(), active);
+        }
+        for mut id in map.into_values() {
+            if agent == "agy" {
+                if let Some(details) = agy_details.get(&id.key) {
+                    details.apply(&mut id);
+                }
+            }
+            let api_expires_on = id.plan_expires_on;
+            let manual = effective_manual_expiry(&manual_map, agent, &id);
+            let manual_resolved = manual
+                .as_ref()
+                .and_then(|rule| resolve_manual_expiry(rule, today));
+            let resolved_expires_on = api_expires_on.or(manual_resolved);
+            out.push(AccountExpiryItem {
+                agent: agent.to_string(),
+                key: id.key,
+                label: id.label,
+                alias: id.alias,
+                api_expires_on,
+                resolved_expires_on,
+                manual,
+            });
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AgyProfiles {
@@ -637,6 +787,8 @@ pub fn view(
     } else {
         BTreeMap::new()
     };
+    let manual_map = manual_expiries(c);
+    let today = Local::now().date_naive();
     let mut current = active.as_ref().and_then(|r| r.identity.clone());
     let current_account = current.as_ref().map(|id| id.key.clone());
     let mut accounts = if detailed && agent != "claude" {
@@ -651,6 +803,7 @@ pub fn view(
         if agent == "agy" {
             assign_agy_profiles(id, &agy_profiles);
         }
+        apply_manual_expiry(&manual_map, agent, id, today);
     }
     if let Some(id) = current.as_ref().filter(|_| detailed) {
         accounts.insert(id.key.clone(), id.clone());
@@ -663,6 +816,7 @@ pub fn view(
                 if agent == "agy" {
                     assign_agy_profiles(&mut id, &agy_profiles);
                 }
+                apply_manual_expiry(&manual_map, agent, &mut id, today);
                 Some(id)
             })
         })
@@ -1312,5 +1466,120 @@ mod tests {
             .collect();
         assert_eq!(by_key_after["acct_2026"], vec!["terminal"]);
         assert_eq!(by_key_after["acct_9007"], vec!["desktop"]);
+    }
+
+    #[test]
+    fn manual_expiry_monthly_advances_fixed_stays_and_api_wins() {
+        let monthly_12 = ManualExpiry {
+            mode: "monthly".into(),
+            date: None,
+            day: Some(12),
+        };
+        assert_eq!(
+            resolve_manual_expiry(&monthly_12, NaiveDate::from_ymd_opt(2026, 12, 17).unwrap()),
+            NaiveDate::from_ymd_opt(2027, 1, 12)
+        );
+        assert_eq!(
+            resolve_manual_expiry(&monthly_12, NaiveDate::from_ymd_opt(2026, 12, 12).unwrap()),
+            NaiveDate::from_ymd_opt(2026, 12, 12)
+        );
+
+        let monthly_29 = ManualExpiry {
+            mode: "monthly".into(),
+            date: None,
+            day: Some(29),
+        };
+        assert_eq!(
+            resolve_manual_expiry(&monthly_29, NaiveDate::from_ymd_opt(2026, 12, 17).unwrap()),
+            NaiveDate::from_ymd_opt(2026, 12, 29)
+        );
+        assert_eq!(
+            resolve_manual_expiry(&monthly_29, NaiveDate::from_ymd_opt(2027, 1, 30).unwrap()),
+            NaiveDate::from_ymd_opt(2027, 2, 28)
+        );
+
+        let fixed_past = ManualExpiry {
+            mode: "fixed".into(),
+            date: NaiveDate::from_ymd_opt(2026, 1, 5),
+            day: None,
+        };
+        assert_eq!(
+            resolve_manual_expiry(&fixed_past, NaiveDate::from_ymd_opt(2026, 12, 17).unwrap()),
+            NaiveDate::from_ymd_opt(2026, 1, 5)
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("expiry.sqlite3");
+        initialize(&db).unwrap();
+        let mut c = open(&db).unwrap();
+
+        let mut codex = Remote::new("codex");
+        codex.state = "online".into();
+        codex.identity = Some(Identity {
+            key: "codex:abc".into(),
+            label: "user1@example.com".into(),
+            plan: Some("plus".into()),
+            ..Default::default()
+        });
+        save_remote(&mut c, &codex).unwrap();
+        let v_codex = view(&c, "codex", true, Some("codex:abc")).unwrap();
+        assert_eq!(v_codex.identity.unwrap().plan_expires_on, None);
+
+        let mut agy_alpha = Remote::new("agy");
+        agy_alpha.state = "online".into();
+        agy_alpha.identity = Some(Identity {
+            key: "acct_alpha".into(),
+            label: "user2@example.com".into(),
+            plan: Some("Pro".into()),
+            ..Default::default()
+        });
+        save_remote(&mut c, &agy_alpha).unwrap();
+
+        let mut agy_beta = Remote::new("agy");
+        agy_beta.state = "online".into();
+        agy_beta.identity = Some(Identity {
+            key: "acct_beta".into(),
+            label: "user3@example.com".into(),
+            plan: Some("Pro".into()),
+            plan_expires_on: NaiveDate::from_ymd_opt(2027, 6, 15),
+            ..Default::default()
+        });
+        save_remote(&mut c, &agy_beta).unwrap();
+
+        // API value wins even if manual expiry is overridden
+        set_manual_expiry(
+            &mut c,
+            "agy",
+            "acct_beta",
+            ManualExpiry {
+                mode: "fixed".into(),
+                date: NaiveDate::from_ymd_opt(2029, 1, 1),
+                day: None,
+            },
+        )
+        .unwrap();
+        let v_beta = view(&c, "agy", true, Some("acct_beta")).unwrap();
+        assert_eq!(
+            v_beta.identity.unwrap().plan_expires_on,
+            NaiveDate::from_ymd_opt(2027, 6, 15)
+        );
+
+        // User edit persists for acct_alpha
+        set_manual_expiry(
+            &mut c,
+            "agy",
+            "acct_alpha",
+            ManualExpiry {
+                mode: "fixed".into(),
+                date: NaiveDate::from_ymd_opt(2028, 5, 1),
+                day: None,
+            },
+        )
+        .unwrap();
+        let v_alpha = view(&c, "agy", true, Some("acct_alpha")).unwrap();
+        assert_eq!(
+            v_alpha.identity.unwrap().plan_expires_on,
+            NaiveDate::from_ymd_opt(2028, 5, 1)
+        );
     }
 }

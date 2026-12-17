@@ -5,6 +5,7 @@ mod store;
 mod widget;
 mod surface;
 
+use chrono::Datelike;
 use notify::{RecursiveMode, Watcher};
 use serde::Serialize;
 use std::{
@@ -53,12 +54,14 @@ fn known(agent: &str) -> bool {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Snapshot {
     view: View,
     current: [View; 3],
     settings: Settings,
     busy: bool,
     autostart: bool,
+    expiry_accounts: Vec<store::AccountExpiryItem>,
 }
 
 #[tauri::command]
@@ -94,6 +97,11 @@ async fn dashboard(
             settings,
             busy,
             autostart,
+            expiry_accounts: if detail {
+                store::expiry_accounts(&db)?
+            } else {
+                Vec::new()
+            },
         })
     })
     .await
@@ -186,6 +194,60 @@ fn sync_settings(
         .refresh
         .send(SyncRequest::ScheduleChanged)
         .map_err(message)?;
+    app.emit("usage-changed", ()).map_err(message)
+}
+
+#[tauri::command]
+fn save_account_expiry(
+    app: AppHandle,
+    state: State<'_, App>,
+    agent: String,
+    key: String,
+    mode: String,
+    day: Option<u8>,
+    date: Option<String>,
+) -> Result<(), String> {
+    if !known(&agent) || key.trim().is_empty() {
+        return Err("无效账号".into());
+    }
+    let parsed_date = match date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(
+            chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+                .map_err(|_| "日期格式应为 YYYY-MM-DD".to_string())?,
+        ),
+        None => None,
+    };
+    let rule = match mode.as_str() {
+        "monthly" => {
+            let d = day
+                .or_else(|| parsed_date.map(|dt| dt.day() as u8))
+                .ok_or_else(|| "请填写每月续费日（1-31）".to_string())?;
+            if !(1..=31).contains(&d) {
+                return Err("续费日必须在 1 到 31 之间".into());
+            }
+            store::ManualExpiry {
+                mode,
+                date: parsed_date,
+                day: Some(d),
+            }
+        }
+        "fixed" => {
+            let d = parsed_date.ok_or_else(|| "请选择固定到期日期".to_string())?;
+            store::ManualExpiry {
+                mode,
+                date: Some(d),
+                day: None,
+            }
+        }
+        "none" => store::ManualExpiry {
+            mode,
+            date: None,
+            day: None,
+        },
+        _ => return Err("无效到期模式".into()),
+    };
+    let mut db = store::open(&state.db).map_err(message)?;
+    store::set_manual_expiry(&mut db, &agent, key.trim(), rule).map_err(message)?;
     app.emit("usage-changed", ()).map_err(message)
 }
 
@@ -536,6 +598,7 @@ fn main() {
             refresh_quota,
             agy_login_profile,
             sync_settings,
+            save_account_expiry,
             add_project_folder,
             quit_ball,
             surface::resize_surface,

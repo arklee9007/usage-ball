@@ -4,6 +4,23 @@
 
 ## [未发布]
 
+## [2.2.0] - 2026-12-17
+
+### Added
+
+- 同步设置新增「账号到期 / 续费」手动编辑：接口未返回到期日时使用手动值，支持固定日期或每月自动顺延。
+- 新增 `scripts/build-brand-icons.py` 与 `src/marks/brand-logo.png`，用于生成透明无框品牌图标与面板品牌标识。
+
+### Changed
+
+- 更换全新品牌 logo（深紫海洋玻璃球与断开浅紫外环）及去黑框透明桌面图标；软件内 `UsageBall` 品牌字改为细字体、100% 不透明与深浅主题渐变。
+- 面板顶部圆环区保持不变，下方内容区统一精简为「会员卡片（套餐与到期）」「额度与用量」「Token 活动热图」三块；本周 Token 并入用量行、移除重复卡片、按模型估算 API 等值成本，并统一为悬浮短说明。
+
+### Fixed
+
+- 修复品牌字 `g` 下半部分裁切（字号 16px、行高 1.35）。
+- 修复同步设置「账号到期 / 续费」标题裁切。
+
 ### 2.0.0 本地测试版
 
 - 胶囊里的百分比与倒计时缩小，六圈垂直居中。中间一半点击展开面板，左右各四分之一回到圆球。
@@ -69,7 +86,8 @@
 - 首个 Windows 版本，提供桌面悬浮球和可展开的用量面板。
 - 支持 Codex 和反重力（Antigravity CLI）双 Agent 用量同步，展示额度、本机 Token 消耗和项目活动。
 
-[未发布]: https://github.com/arklee9007/usage-ball/compare/v1.1.1...main
+[未发布]: https://github.com/arklee9007/usage-ball/compare/v2.2.0...main
+[2.2.0]: https://github.com/arklee9007/usage-ball/compare/v2.1.0...v2.2.0
 [1.1.1]: https://github.com/arklee9007/usage-ball/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/arklee9007/usage-ball/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/arklee9007/usage-ball/releases/tag/v1.0.1

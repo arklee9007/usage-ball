@@ -20,35 +20,35 @@ void (async () => {
       }
 
       const matches = (card, snapshot) => {
-        const {identity, state, buckets} = snapshot.view;
-        const group = buckets[snapshot.settings.group] ?? buckets[0];
-        const weekly = group?.weekly.disabled ? null : group?.weekly.resetsAt;
-        const short = group?.short.disabled ? null : group?.short.resetsAt;
-        const dateLabel = identity?.planExpiresOn ? '套餐到期' : identity && weekly ? '周额度重置' :
-          identity && short ? '短期额度重置' : '到期 / 重置';
-        const instant = identity && (weekly || short) ? new Date((weekly || short) * 1000) : null;
-        const date = identity?.planExpiresOn ?? instant?.toISOString() ?? null;
-        const time = instant?.toLocaleString('zh-CN', {
-          month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-        }).replaceAll('/', '-');
+        const {identity, state} = snapshot.view;
+        const dateLabel = '套餐到期';
+        const expiry = identity?.planExpiresOn;
+        const date = expiry ?? null;
         const signedOutLabel = agent === 'claude' || (agent === 'codex' && state === 'signed-out');
-        const label = identity?.alias || identity?.label?.trim();
-        const account = agent === 'agy' && label && identity?.plan ? label + ' · ' + identity.plan :
-          label || (signedOutLabel ? '未登录' : '—');
-        const plan = identity?.plan?.trim() || '—';
-        const resetCount = identity?.resetCount;
-        const resetLine = agent === 'codex' && Number.isSafeInteger(resetCount)
-          ? '额度重置 ' + new Intl.NumberFormat('zh-CN').format(resetCount) + ' 次' : undefined;
+        const rawLabel = identity?.label?.trim() || identity?.key?.trim() || '';
+        const hideEmail = localStorage.getItem('usage-ball.hide-email') !== 'false';
+        const mask = (s) => {
+          const at = s.indexOf('@');
+          if (at <= 0) return s;
+          const local = s.slice(0, at), domain = s.slice(at + 1);
+          if (local.length > 5) return local.slice(0, 3) + '•••' + local.slice(-2) + '@' + domain;
+          if (local.length > 2) return local[0] + '•••' + local.slice(-1) + '@' + domain;
+          return '•••@' + domain;
+        };
+        const label = hideEmail && rawLabel.includes('@') ? mask(rawLabel) : rawLabel;
+        const account = label || (signedOutLabel ? '未登录' : '—');
+        const rawPlan = identity?.plan?.trim();
+        const plan = !rawPlan ? '—' : (/^[a-z][a-z0-9 _-]*$/.test(rawPlan) ? rawPlan[0].toUpperCase() + rawPlan.slice(1) : rawPlan);
         const cardRect = card?.getBoundingClientRect();
         const bodyRect = document.querySelector('.body').getBoundingClientRect();
         return card === document.querySelector('.body').firstElementChild &&
           cardRect.height > 0 && cardRect.top >= bodyRect.top - 1 && cardRect.bottom <= bodyRect.bottom + 1 &&
           cardRect.left >= bodyRect.left && cardRect.right <= bodyRect.right &&
-          text(card, 'h2') === '会员卡片' && text(card, '.member-account dd') === account &&
+          text(card, 'h2') === '会员卡片' && text(card, '.member-account dd > span:first-child') === account &&
           text(card, '.member-plan dd') === plan && text(card, '.member-date dt') === dateLabel &&
-          card.classList.contains('glass') && text(card, '.reset-count') === resetLine &&
+          card.classList.contains('glass') && !card.querySelector('.reset-count') &&
           Boolean(card.querySelector('#account-picker')) === (agent !== 'claude') &&
-          text(card, '.member-date dd') === (identity?.planExpiresOn ?? time ?? '—') &&
+          text(card, '.member-date dd') === (expiry ?? '—') &&
           (card.querySelector('time')?.getAttribute('datetime') ?? null) === date;
       };
 

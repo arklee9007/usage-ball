@@ -5,6 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { mount } from './orb.js'
 import { mountDrop } from './drop.js'
 import { installResize, preferredSize } from './resize.js'
+import brandLogo from './marks/brand-logo.png'
 import './style.css'
 const container=document.querySelector('#app')
 const native=Boolean(window.__TAURI_INTERNALS__)
@@ -30,14 +31,13 @@ const short = (n) => {
   }
   return full(n)
 }
-const cost = (s) => s?.cost == null ? '—' : 'US$' + money.format(s.cost) + (s.priced < s.rows ? ' *' : '')
-const agyCostExplanation = '订阅额度没有统一 Token 单价。* 表示按有参考单价的记录换算 API 等值，可能只覆盖部分用量。实际账单以订阅为准。— 表示暂无可估算的记录。'
+const costNote = '* 按各模型公开单价估算 API 等值，可能仅覆盖部分用量，实际费用以订阅账单为准。— 表示暂无可用数据。'
 const zones=[['','跟随系统'],['Asia/Shanghai','北京时间'],['Asia/Tokyo','东京'],['America/New_York','纽约'],['America/Los_Angeles','洛杉矶'],['Europe/London','伦敦'],['UTC','UTC']]
 const quickZones=zones.filter(([id])=>id!=='UTC')
 const zoneLabel=()=> '时区（'+(zones.find(([id])=>id===prefs.timeZone)??zones[0])[1].replace('跟随','').replace('时间','')+'）'
 let expandedDock=localStorage.getItem('usage-ball.expanded-dock')!=='false'
 const dockLabel=()=>expandedDock?'吸附开':'吸附关'
-let hideEmail=localStorage.getItem('usage-ball.hide-email')==='true'
+let hideEmail=localStorage.getItem('usage-ball.hide-email')!=='false'
 const zone=()=>prefs.timeZone||undefined
 let formatZone, calendar, clock
 function dateFormats() {
@@ -62,6 +62,8 @@ const metric = (stat, identified) => identified && (prefs.agent !== 'agy' || sta
 const clampOpacity = v => Math.min(100, Math.max(40, Math.round(Number(v) || 80)))
 const savedOpacity = clampOpacity(localStorage.getItem('usage-ball.opacity') ?? 80)
 let prefs = {theme:'dark',agent:'codex',group:0,pinned:true,syncMinutes:15,timeZone:'',syncOnStart:true,opacity:savedOpacity}
+const expiryDrafts = new Map()
+let expiryStatus = ''
 function effectiveOpacity(next, theme = prefs.theme) {
   return theme === 'light' ? 64 + (next - 40) * (36 / 60) : next
 }
@@ -112,10 +114,11 @@ function control(action, label, text, state) {
 }
 function quotaRow(label, q) {
   const n = q?.disabled ? null : q?.remaining
+  const low = n != null && n < 20 ? 'low' : ''
   return '<div class="window-quota"><div class="quota-meta"><span>'+label+'</span><small class="reset">'+
     (q?.disabled ? '停用' : '重置 '+time(q?.resetsAt))+'</small></div><strong>'+(q?.disabled?'—':safe(pct(n)))+
     '</strong><div class="track" role="meter" aria-label="'+label+'" aria-valuemin="0" aria-valuemax="100"'+
-    (n == null ? '' : ' aria-valuenow="'+n+'"')+'><i style="width:'+(n??0)+'%"></i></div></div>'
+    (n == null ? '' : ' aria-valuenow="'+n+'"')+'><i class="'+low+'" style="width:'+(n??0)+'%"></i></div></div>'
 }
 function stats(items) {
   return '<div class="metrics">'+items.map(([label,value,title]) =>
@@ -169,40 +172,36 @@ function heatmap() {
 function recordedCoverage() {
   if (!view.identity) return ''
   const {firstRecordedDay:first,lastRecordedDay:last,recordedDays:days,coverageNote} = view
-  const message = days === 1
-    ? '本机只有 '+first+' 这一天的记录。'+(view.today?.rows ? '因此今天、30 天和累计相同。' : '')
-    : days ? '本机已归属记录覆盖 '+first+' 至 '+last+'，共 '+days+' 天。'
-      : '暂无可归属到此账号的本机 Token 记录。'
+  const message = days > 0
+    ? '本机已归属记录覆盖 '+first+' 至 '+last+'，共 '+days+' 天。本周按账号汇总（周一至周日）。'
+    : '暂无可归属到此账号的本机 Token 记录。本周按账号汇总（周一至周日）。'
   return '<p class="hint coverage">'+safe(message+(coverageNote ? ' '+coverageNote : ''))+'</p>'
 }
-function agyCost(stat) {
-  return stat?.cost == null ? '—' : 'US$'+money.format(stat.cost)+' *'
+function tokenMetric(stat, id) {
+  if (!id || !view.recordedDays) return '—'
+  return stat?.rows > 0 ? short(stat.tokens) : '0'
+}
+function tokenTitle(stat, id) {
+  if (!id || !view.recordedDays) return '暂无可归属到当前账号的本机记录'
+  return (stat?.rows > 0 ? full(stat.tokens) : '0') + ' Token · 本机已归属记录'
+}
+function costMetric(stat, id) {
+  if (!id || stat?.cost == null) return '—'
+  return 'US$'+money.format(stat.cost)+'*'
+}
+function costTitle(stat, id) {
+  if (!id || stat?.cost == null) return '暂无可按公开单价估算的记录'
+  return '按各模型公开单价估算，已计价 '+full(stat.priced)+' / '+full(stat.rows)+' 条记录'
 }
 function quotaSample() {
   if (!view.quotaAt) return '—'
   return time(view.quotaAt)+(view.quotaCorrected?' · 已校正':'')
 }
-function weeklySummary() {
-  if (prefs.agent !== 'agy') return ''
-  const group = preferredBucket()
-  const window = view.quotaWindows?.[view.buckets?.[prefs.group] ? prefs.group : 0]
-  const period = window?.usage?.rows
-    ? '<p class="quota-period"><strong>'+full(window.usage.tokens)+' Token</strong> · '+safe(group.name)+
-      ' · '+time(window.start)+' 至 '+time(window.through)+'（从重置时间倒推七天）</p>'
-    : ''
-  return '<section class="glass weekly-summary" aria-label="本周用量与额度">'+stats([
-    ['本周 Token',metric(view.week,view.identity),view.week?.rows ? full(view.week.tokens)+' Token' : '本周无可归属记录'],
-    ['周额度剩余',pct(group?.weekly?.remaining),group?.name],
-    ['上次额度同步',quotaSample()],
-  ])+'<p class="hint">本机 Token 按自然周（周一至周日）汇总。额度按所选模型组的在线周期计算。'+
-    (view.historical ? (view.quotaEstimated ? ' 此账号已过重置时间，当前显示按本地记录推算的已恢复额度（非实时官方）。' : ' 此账号显示上次同步的快照。') : '')+'</p>'+period+'</section>'
-}
-function historyPreview() {
-  const points = lastDays(21)
-  const max = Math.max(1,...points.map(p=>p.n))
-  return '<section class="glass preview"><h2><button data-tab="history">消耗历史</button></h2><div class="preview-body">'+stats([
-    ['今天',metric(view.today,view.identity)],['30 天',metric(view.last30,view.identity)],['累计',metric(view.total,view.identity)],
-  ])+'<div class="bars" role="img" aria-label="最近 21 天用量">'+points.map(p=>'<i style="--size:'+Math.max(4,p.n/max*100)+'%" title="'+safe(activityLabel(p))+'"></i>').join('')+'</div></div></section>'
+const tips = new Map()
+function infoTip(id, label, lines) {
+  const clean = lines.filter(Boolean)
+  tips.set(id, clean)
+  return '<button type="button" class="info-tip" data-tip="'+safe(id)+'" aria-label="'+safe(label)+'" aria-expanded="false">i</button>'
 }
 const profileNames = { terminal: '终端', desktop: '桌面', default: '默认' }
 function profileBadges(profiles) {
@@ -222,54 +221,78 @@ function agyLoginButtons() {
     missing.map(([p, label]) => '<button type="button" class="profile-login-btn ' + p + '" data-action="agy-login" data-profile="' + p + '">' + label + '</button>').join('') +
     '<span class="hint">点击将打开终端运行 agy login，请在浏览器中选择账号，完成后点击立即同步。</span></div>'
 }
+function maskEmail(label) {
+  const at = label.indexOf('@')
+  if (at <= 0) return label
+  const local = label.slice(0, at)
+  const domain = label.slice(at + 1)
+  if (local.length > 5) return local.slice(0, 3) + '•••' + local.slice(-2) + '@' + domain
+  if (local.length > 2) return local[0] + '•••' + local.slice(-1) + '@' + domain
+  return '•••@' + domain
+}
+function formatPlan(plan) {
+  const text = plan?.trim()
+  if (!text) return '—'
+  return /^[a-z][a-z0-9 _-]*$/.test(text) ? text[0].toUpperCase() + text.slice(1) : text
+}
 function accountLabel(account) {
   if (!account) return ''
   const label = account.label || account.key || ''
-  return hideEmail && label.includes('@') ? label.slice(-4).padStart(label.length,'*') : label
+  return hideEmail && label.includes('@') ? maskEmail(label) : label
 }
 function membershipCard() {
   const identity = view.identity
   const signedOutLabel = prefs.agent === 'claude' || (prefs.agent === 'codex' && view.state === 'signed-out')
   const account = accountLabel(identity) || (signedOutLabel ? '未登录' : '—')
   const eye=identity?.label?.includes('@')?control('email',hideEmail?'显示邮箱':'隐藏邮箱',icon(hideEmail?'hidden':'eye'),!hideEmail):''
-  const plan = identity?.plan?.trim() || '—'
-  const quota = identity ? preferredBucket() : null
-  const weekly = quota?.weekly?.disabled ? null : quota?.weekly?.resetsAt
-  const short = quota?.short?.disabled ? null : quota?.short?.resetsAt
-  const reset = weekly || short
+  const plan = formatPlan(identity?.plan)
   const expiry = identity?.planExpiresOn
-  const dateLabel = expiry ? '套餐到期' : weekly ? '周额度重置' : short ? '短期额度重置' : '到期 / 重置'
-  const date = expiry || (reset ? new Date(reset * 1000).toISOString() : null)
-  const dateValue = date ? '<time datetime="'+safe(date)+'">'+safe(expiry || time(reset))+'</time>' : '—'
-
-  const resetLine = prefs.agent==='codex' && Number.isSafeInteger(identity?.resetCount)
-    ? '<p class="reset-count">额度重置 '+full(identity.resetCount)+' 次</p>' : ''
+  const dateValue = expiry ? '<time datetime="'+safe(expiry)+'">'+safe(expiry)+'</time>' : '—'
   return '<section class="glass membership" aria-labelledby="membership-title">'+
     '<header class="membership-head"><h2 id="membership-title">会员卡片</h2>'+accountPicker()+'</header>'+
     '<dl><div class="member-account"><dt>账号</dt><dd title="'+safe(account)+'"><span>'+safe(account)+'</span>'+profileBadges(identity?.profiles)+eye+'</dd></div>'+
     '<div class="member-plan"><dt>会员套餐</dt><dd title="'+safe(plan)+'">'+safe(plan)+'</dd></div>'+
-    '<div class="member-date"><dt>'+dateLabel+'</dt><dd>'+dateValue+'</dd></div></dl>'+resetLine+
+    '<div class="member-date"><dt>套餐到期</dt><dd>'+dateValue+'</dd></div></dl>'+
     (view.historical?'<p class="hint cached-quota">'+(view.quotaEstimated?'推算已重置（非实时官方）· ':'历史额度 · ')+(view.quotaAt?'上次同步 '+safe(quotaSample()):'暂无同步记录')+'</p>':'')+
-    (prefs.agent==='agy'?'<p class="hint">选择要查看的账号。同步会同时刷新终端与桌面配置，并保留当前选择。</p>':'')+agyLoginButtons()+'</section>'
+    agyLoginButtons()+'</section>'
 }
 function overview() {
   if (prefs.agent === 'claude') return '<section class="glass empty"><h2>Claude</h2><p>未登录 · 暂无额度数据</p></section>'
   const provider = agents.find(a=>a[0]===prefs.agent)
+  const groupIdx = view.buckets?.[prefs.group] ? prefs.group : 0
   const quota = preferredBucket()
   const id = view.identity
   const agy = prefs.agent === 'agy'
-  const groups = view.buckets?.length>1
+  const groups = agy && view.buckets?.length > 0
     ? picker('group', '额度组', view.buckets.map((g,i)=>[String(i),g.name]),String(prefs.group)) : ''
-  return '<section class="glass account"><div class="account-head"><h2>'+badge(provider[0])+safe(provider[1])+'</h2>'+groups+
+  const detailLines = []
+  if (agy) {
+    const win = view.quotaWindows?.[groupIdx]
+    const gName = quota?.name || '当前额度组'
+    detailLines.push(win?.usage?.rows
+      ? gName+'，'+full(win.usage.tokens)+' Token，'+time(win.start)+' 至 '+time(win.through)+'（起点按重置时间回推七天）'
+      : gName+'，当前周期暂无本机已归属记录（起点按重置时间回推七天）')
+    if (view.historical) {
+      detailLines.push(view.quotaEstimated
+        ? '此账号已过重置时间，当前显示按本地记录推算的已恢复额度（非实时官方）。'
+        : '此账号显示上次同步的快照。')
+    }
+    if (view.quotaCorrected) detailLines.push('额度同步：'+quotaSample())
+  } else {
+    detailLines.push(Number.isSafeInteger(id?.resetCount) ? '额度重置 '+full(id.resetCount)+' 次' : '额度重置：—')
+    if (view.quotaCorrected) detailLines.push('额度同步：'+quotaSample())
+  }
+  const quotaInfo = infoTip('quota-detail', safe(provider[1])+' 额度详情', detailLines)
+  return '<section class="glass account '+prefs.agent+'"><div class="account-head"><div class="account-title"><h2>'+badge(provider[0])+safe(provider[1])+'</h2>'+quotaInfo+'</div>'+groups+
     '</div><div class="quota-grid">'+
-    quotaRow('短期剩余',quota?.short)+quotaRow('周期剩余',quota?.weekly)+'</div>'+stats([
-      ['今天 Token',metric(view.today,id),full(view.today?.tokens)+' · 本机已归属记录'],
-      ['30 天 Token',metric(view.last30,id),full(view.last30?.tokens)+' · 本机已归属记录'],
-      ['累计 Token',metric(view.total,id),full(view.total?.tokens)+' · 本机已归属记录'],
-      ['30 天成本估算',agy?agyCost(view.last30):cost(view.last30),'按有参考单价的本机记录计算'],
-      ['今天成本估算',agy?agyCost(view.today):cost(view.today),'按有参考单价的本机记录计算'],
-    ])+(agy?'<p class="hint">'+agyCostExplanation+'</p>':'')+
-    recordedCoverage()+'</section>'+heatmap()+historyPreview()
+    quotaRow('短期剩余',quota?.short)+quotaRow('周额度剩余',quota?.weekly)+'</div>'+stats([
+      ['今天 Token',tokenMetric(view.today,id),tokenTitle(view.today,id)],
+      ['本周 Token',tokenMetric(view.week,id),tokenTitle(view.week,id)],
+      ['30 天 Token',tokenMetric(view.last30,id),tokenTitle(view.last30,id)],
+      ['累计 Token',tokenMetric(view.total,id),tokenTitle(view.total,id)],
+      ['今天成本估算',costMetric(view.today,id),costTitle(view.today,id)],
+      ['30 天成本估算',costMetric(view.last30,id),costTitle(view.last30,id)],
+    ])+'<p class="hint">'+costNote+'</p>'+recordedCoverage()+'</section>'+heatmap()
 }
 
 function history() {
@@ -278,14 +301,14 @@ function history() {
   const cutoff = historyRange === 'all' || historyRange === 'unassigned' ? 0 : Date.now()/1000 - Number(historyRange)*86400
   const selected = historyRange === 'unassigned' ? (view.unassignedHistory??[]) : rows.filter(r=>r[0]>=cutoff)
   const localRows = selected.map(([ts,model,source,n,usd,project])=>'<tr><td>'+time(ts)+'</td><td title="'+safe(project)+'">'+safe(model||'—')+
-    '</td><td>'+safe(sourceNames[source]??source)+'</td><td class="num">'+full(n)+'</td><td class="num">'+(usd==null?'—':'US$'+money.format(usd)+(agy?' *':''))+'</td></tr>').join('')
+    '</td><td>'+safe(sourceNames[source]??source)+'</td><td class="num">'+full(n)+'</td><td class="num">'+(usd==null?'—':'US$'+money.format(usd)+'*')+'</td></tr>').join('')
   const other = view.official?.other
   const otherRow = historyRange === 'unassigned' || !(other>0) ? '' : '<tr class="other"><td>'+time(view.official.at)+
     '</td><td>—</td><td>其他设备（累计差额）</td><td class="num">'+full(other)+'</td><td class="num">—</td></tr>'
   return '<section class="glass list"><div class="section-title"><h2>消耗历史</h2>'+
     picker('history-range','历史范围',[['30','最近 30 天'],['7','最近 7 天'],['all','全部日期'],['unassigned','未归属记录']],historyRange)+'</div>'+
     (view.unassigned?.rows?' <p class="hint">未归属记录 '+full(view.unassigned.rows)+' 条 · '+full(view.unassigned.tokens)+' Token</p>':'')+
-    (agy?recordedCoverage()+'<p class="hint">'+agyCostExplanation+'</p>':'')+
+    (agy?recordedCoverage():'')+'<p class="hint">'+costNote+'</p>'+
     '<div class="table-wrap"><table><thead><tr><th>时间</th><th>模型</th><th>来源</th><th class="num">Token</th><th class="num">成本估算</th></tr></thead>'+
     '<tbody>'+otherRow+localRows+'</tbody></table>'+(!otherRow&&!localRows?'<p class="list-empty">此范围没有可显示的记录</p>':'')+'</div>'+
     '<small class="hint">每个视图最多显示最近 200 条本机记录。</small></section>'
@@ -310,6 +333,36 @@ function projects() {
     '<div class="table-wrap"><table><thead><tr><th>项目目录</th><th>来源</th><th>最近活动</th><th class="num">Token</th></tr></thead>'+
     '<tbody id="project-rows">'+projectRows()+'</tbody></table></div></section>'
 }
+function expiryRow(item) {
+  const rowId = item.agent + '/' + item.key
+  const saved = item.manual ?? { mode: 'none', day: null, date: null }
+  const draft = expiryDrafts.get(rowId)
+  const mode = draft?.mode ?? saved.mode ?? 'none'
+  const day = draft?.day ?? (saved.day != null ? String(saved.day) : '1')
+  const date = draft?.date ?? saved.date ?? ''
+  const name = accountLabel(item) || item.key
+  const alias = item.alias ? ' (' + item.alias + ')' : ''
+  const agentName = item.agent === 'codex' ? 'Codex' : 'Antigravity'
+  const effective = item.apiExpiresOn
+    ? '接口 ' + item.apiExpiresOn
+    : '显示 ' + (item.resolvedExpiresOn || '—')
+  const input = mode === 'monthly'
+    ? '<label class="expiry-field"><span>每月</span><input class="expiry-day" type="number" min="1" max="31" value="' + safe(day) + '" aria-label="每月续费日"><span>日</span></label>'
+    : mode === 'fixed'
+      ? '<label class="expiry-field"><input class="expiry-date" type="date" value="' + safe(date) + '" aria-label="固定到期日期"></label>'
+      : '<span class="expiry-none">未设置</span>'
+  return '<div class="expiry-row" data-agent="' + safe(item.agent) + '" data-key="' + safe(item.key) + '">' +
+    '<div class="expiry-info"><strong>' + badge(item.agent) + safe(agentName) + ' · ' + safe(name + alias) + '</strong>' +
+    '<small>' + safe(effective) + '</small></div>' +
+    '<div class="expiry-controls">' +
+    '<select class="expiry-mode" aria-label="到期模式">' +
+    '<option value="monthly"' + (mode === 'monthly' ? ' selected' : '') + '>每月续费</option>' +
+    '<option value="fixed"' + (mode === 'fixed' ? ' selected' : '') + '>固定到期</option>' +
+    '<option value="none"' + (mode === 'none' ? ' selected' : '') + '>不设置</option>' +
+    '</select>' + input +
+    '<button type="button" class="pill expiry-save" data-action="save-expiry">保存</button>' +
+    '</div></div>'
+}
 function sync() {
   const official=view.official
   const explanation=official?.other==null
@@ -319,6 +372,7 @@ function sync() {
     ['本机记录',view.localAt ? time(view.localAt)+(view.localSourceErrors?' · '+view.localSourceErrors+' 个来源待重试':''):'等待扫描'],
     ['上次成功',quotaSample()],['最近尝试',time(view.attemptedAt)],
   ]
+  const expiryList = (flags.expiryAccounts ?? []).map(expiryRow).join('')
   return '<section class="glass sync"><div class="section-title"><h2>同步设置</h2><button data-action="sync" '+(flags.busy?'disabled':'')+
     '>'+(flags.busy?'同步中…':'立即同步')+'</button></div>'+
     '<div class="setup sync-schedule">'+
@@ -329,6 +383,10 @@ function sync() {
     '<label class="setup startup-setting" for="startup"><span>开机启动</span><input type="checkbox" role="switch" id="startup" '+
     (flags.autostart?'checked ':'')+(startupSaving?'disabled':'')+'></label>'+
     '<label class="setup" for="expanded-dock"><span>二三档边框吸附</span><input type="checkbox" role="switch" id="expanded-dock" '+(expandedDock?'checked':'')+'></label>'+
+    '<div class="expiry-section"><h3>账号到期 / 续费</h3>'+
+    '<p class="hint">接口读不到到期时用手动设置；接口读得到时以接口为准。每月续费过日自动顺延到下月。</p>'+
+    (expiryStatus?'<p class="hint expiry-status" role="status">'+safe(expiryStatus)+'</p>':'')+
+    '<div class="expiry-list">'+(expiryList||'<p class="hint">暂无已识别账号</p>')+'</div></div>'+
     '<p class="status-line"><i class="status-dot '+(view.state==='online'?'green':'')+'"></i>'+
     safe(states[view.state]??states.pending)+'</p><dl>'+items.map(([label,value])=>'<div><dt>'+label+'</dt><dd>'+safe(value)+'</dd></div>').join('')+'</dl>'+
     (prefs.agent==='agy'?'':'<h3>官方 Token 汇总</h3>'+stats([['今天 · UTC',short(official?.today)],['30 天 · UTC',short(official?.last30)],
@@ -395,14 +453,15 @@ setInterval(()=>{
 },1000)
 
 const lists=new Map()
-function picker(id,label,items,value) {
+function picker(id,label,items,value,extra='') {
   lists.set(id,{label,items,value})
   const selected=items.find(([k])=>k===value)??items[0]
-  return '<div class="select"><span>'+label+'</span><button class="select-trigger" aria-haspopup="listbox" aria-expanded="false" id="'+id+'" data-picker="'+id+'"><span>'+
+  return '<div class="select"><span>'+label+'</span>'+extra+'<button class="select-trigger" aria-haspopup="listbox" aria-expanded="false" id="'+id+'" data-picker="'+id+'"><span>'+
     safe(selected[1])+'</span>'+icon('down')+'</button></div>'
 }
 function accountPicker(agent=prefs.agent) {
   if(agent==='claude') return ''
+  const help=infoTip('account-help','查看账号说明',['同步会刷新终端与桌面配置，并保留当前选择'])
   const detail=agent===prefs.agent?view:current[agent]
   const accounts=detail?.accounts??[]
   if(agent==='agy') {
@@ -412,7 +471,7 @@ function accountPicker(agent=prefs.agent) {
     const items=sorted.length
       ? sorted.map(a=>[a.key,accountLabel(a),a.profiles])
       : [['','暂无账号 · 请先同步',[]]]
-    return picker('account-picker','查看账号',items,selected)
+    return picker('account-picker','查看账号',items,selected,help)
   }
   const id=detail?.currentAccount
   const logged=accounts.find(a=>a.key===id)??current[agent]?.identity
@@ -420,9 +479,34 @@ function accountPicker(agent=prefs.agent) {
   return picker('account-picker','查看账号',[
     ['',logged?'当前登录账号':'当前登录账号 · 待确认'],
     ...accounts.filter(a=>a.key!==id).map(a=>[a.key,accountLabel(a)])
-  ],selected)
+  ],selected,help)
 }
-let activePicker,skipBlank=false, pressing=false, deferredRender=false
+let activePicker,activeTip,skipBlank=false, pressing=false, deferredRender=false
+function closePopover() {
+  if(!activeTip) return
+  container.querySelector('[data-tip="'+activeTip+'"]')?.setAttribute('aria-expanded','false')
+  activeTip=null
+  popover.hidden=true
+  popover.replaceChildren()
+}
+function openPopover(button) {
+  const id=button.dataset.tip
+  const lines=tips.get(id)
+  if(!lines?.length) return
+  closePicker()
+  if(activeTip===id && !popover.hidden) return
+  closePopover()
+  activeTip=id
+  button.setAttribute('aria-expanded','true')
+  popover.innerHTML=lines.map(line=>'<p>'+safe(line)+'</p>').join('')
+  popover.hidden=false
+  const r=button.getBoundingClientRect()
+  const w=popover.offsetWidth, h=popover.offsetHeight
+  const left=Math.max(12,Math.min(innerWidth-w-12,r.left+r.width/2-w/2))
+  const top=(r.bottom+h+14<innerHeight)?r.bottom+8:Math.max(12,r.top-h-8)
+  popover.style.left=left+'px'
+  popover.style.top=top+'px'
+}
 function closePicker() {
   if(!activePicker) return
   document.getElementById(activePicker)?.setAttribute('aria-expanded','false')
@@ -432,6 +516,7 @@ function closePicker() {
   if(deferredRender&&!pressing)endPress()
 }
 function openPicker(button) {
+  closePopover()
   if(activePicker===button.id){closePicker();return}
   closePicker()
   activePicker=button.id
@@ -460,8 +545,9 @@ function render() {
   const textPosition=focused instanceof HTMLInputElement?[focused.selectionStart,focused.selectionEnd]:null
   const dark=prefs.theme==='dark'
   const bgOpacity=applyOpacity(prefs.opacity)
+  closePopover()
   const main=container.querySelector('.panel')
-  main.innerHTML='<header class="titlebar"><h1><span class="title-ring" aria-hidden="true"></span>Usage Ball</h1><div class="controls">'+
+  main.innerHTML='<header class="titlebar"><h1 class="brand-lockup" aria-label="UsageBall"><img class="brand-mark" src="'+brandLogo+'" alt="" width="24" height="24" draggable="false"><span class="brand-wordmark">UsageBall</span></h1><div class="controls">'+
     control('theme',dark?'切换浅色主题':'切换深色主题',icon(dark?'light':'dark'))+
     '<button data-action="sync" '+(flags.busy?'disabled':'')+'>'+icon('sync')+(flags.busy?'同步中…':'立即同步')+'</button>'+
     control('pin',prefs.pinned?'取消置顶':'置顶',icon('pin')+(prefs.pinned?'已置顶':'置顶'),prefs.pinned)+
@@ -469,9 +555,11 @@ function render() {
     '</div></header><div class="inset"></div><div class="opacity-strip"><div class="opacity-bar" role="group" aria-label="背景透明度"><label class="opacity-label" for="bg-opacity">透明度</label><input id="bg-opacity" type="range" min="40" max="100" step="1" value="'+bgOpacity+'" aria-label="背景透明度"><span class="opacity-value">'+bgOpacity+'%</span><div class="opacity-presets">'+[40,60,80,100].map(v=>'<button type="button" class="opacity-preset" data-opacity="'+v+'" aria-pressed="'+(bgOpacity===v)+'" aria-label="'+v+'%">'+v+'</button>').join('')+'</div></div></div><nav aria-label="面板导航">'+
     tabs.map(([key,label])=>'<button data-tab="'+key+'" '+(tab===key?'aria-current="page"':'')+'>'+label+'</button>').join('')+
     '<span class="provider">'+badge(prefs.agent)+agents.find(a=>a[0]===prefs.agent)[1]+'</span></nav>'+
-    '<div class="body">'+membershipCard()+weeklySummary()+body()+'</div><footer><span>上次成功同步 '+safe(quotaSample())+
+    '<div class="body">'+membershipCard()+body()+'</div><footer><span>上次成功同步 '+safe(quotaSample())+
     '</span><span role="status">'+safe(error||(flags.busy?'同步中…':states[view.state]??'等待同步'))+'</span></footer>'
-  main.querySelector('.body').scrollTop=scroll
+  const bodyEl=main.querySelector('.body')
+  bodyEl.scrollTop=scroll
+  bodyEl.addEventListener('scroll',closePopover,{passive:true})
   const wrap=main.querySelector('.table-wrap')
   if(wrap)wrap.scrollTop=tableScroll
   const target=focused.id&&document.getElementById(focused.id)
@@ -518,10 +606,16 @@ const drop=mountDrop(container,surface,native?(menu,reveal)=>invoke('stage',{pro
 const resizing=installResize(container,surface,()=>!drop.active&&!gesture&&!activePicker,
   async request=>native?invoke('resize_surface',request):{width:request.size[0],height:request.size[1]})
 const menu=container.querySelector('.picker')
+const popover=document.createElement('div')
+popover.className='popover'
+popover.setAttribute('role','tooltip')
+popover.hidden=true
+container.append(popover)
 function go(level) {
   if(drop.active){void drop.close().then(()=>go(level));return}
   delete container.dataset.edge
   closePicker()
+  closePopover()
   if(level===surface.level)return
   surface.go(level)
   if(level>0) refreshCountdowns()
@@ -559,6 +653,7 @@ async function choose(id,value) {
 window.addEventListener('pointerdown',ev=>{
   skipBlank=false
   pressing=ev.button===0 && Boolean(ev.target.closest('button'))
+  if(activeTip && !ev.target.closest('.popover,[data-tip]')) closePopover()
   if(activePicker&&!ev.target.closest('.picker,[data-picker]')) {
     skipBlank=!ev.target.closest('button,input')
     closePicker()
@@ -585,7 +680,7 @@ window.addEventListener('keydown',ev=>{
       const items=Array.from(menu.children)
       items[(items.indexOf(document.activeElement)+(ev.key==='ArrowDown'?1:-1)+items.length)%items.length].focus()
     }
-  }else if(ev.key==='Escape'&&surface.level>0)go(surface.level-1)
+  }else if(ev.key==='Escape'&&activeTip){closePopover()}else if(ev.key==='Escape'&&surface.level>0)go(surface.level-1)
 })
 container.addEventListener('click',async ev=>{
   if(skipBlank){skipBlank=false;if(!ev.target.closest('button'))return}
@@ -610,6 +705,7 @@ container.addEventListener('click',async ev=>{
   }
   if(!button)return
   const d=button.dataset
+  if(d.tip){if(activeTip===d.tip)closePopover();else openPopover(button);return}
   if(d.picker){openPicker(button);return}
   if(d.value!==undefined){await choose(activePicker,d.value);return}
   if(d.agent){
@@ -635,6 +731,26 @@ container.addEventListener('click',async ev=>{
     case 'theme':await update({theme:prefs.theme==='dark'?'light':'dark'});break
     case 'pin':await update({pinned:!prefs.pinned});break
     case 'sync':await syncNow();break
+    case 'save-expiry':{
+      const row=button.closest('.expiry-row')
+      if(!row||!native)break
+      const agent=row.dataset.agent, key=row.dataset.key
+      const mode=row.querySelector('.expiry-mode')?.value??'none'
+      const dayEl=row.querySelector('.expiry-day')
+      const dateEl=row.querySelector('.expiry-date')
+      const day=dayEl?Number(dayEl.value):null
+      const date=dateEl?dateEl.value:null
+      try {
+        await invoke('save_account_expiry',{agent,key,mode,day:Number.isFinite(day)?day:null,date})
+        expiryDrafts.delete(agent+'/'+key)
+        expiryStatus='已保存到期设置'
+        await load()
+      } catch(e) {
+        expiryStatus=String(e)
+        render()
+      }
+      break
+    }
     case 'agy-login':
       if (native && d.profile) {
         try {
@@ -662,6 +778,21 @@ container.addEventListener('change',async ev=>{
   if(el.id==='bg-opacity'){await update({opacity:applyOpacity(el.value)});return}
   if(el.id==='expanded-dock')return setExpandedDock(el.checked)
   if(el.id==='sync-on-start')await schedule(prefs.syncMinutes,el.checked)
+  if(el.classList.contains('expiry-mode')){
+    const row=el.closest('.expiry-row')
+    if(row){
+      const id=row.dataset.agent+'/'+row.dataset.key
+      const prev=expiryDrafts.get(id)??{}
+      expiryDrafts.set(id,{
+        mode:el.value,
+        day:row.querySelector('.expiry-day')?.value??prev.day??'1',
+        date:row.querySelector('.expiry-date')?.value??prev.date??''
+      })
+      expiryStatus=''
+      render()
+    }
+    return
+  }
   if(el.id==='startup'&&native) {
     startupSaving=true
     el.disabled=true
@@ -695,6 +826,16 @@ container.addEventListener('input',(ev)=>{
     document.querySelector('#project-rows').innerHTML=projectRows()
   }
   if (ev.target.id==='folder-path') folderInput=ev.target.value
+  if (ev.target.classList.contains('expiry-day') || ev.target.classList.contains('expiry-date')) {
+    const row=ev.target.closest('.expiry-row')
+    if(row){
+      const id=row.dataset.agent+'/'+row.dataset.key
+      const prev=expiryDrafts.get(id)??{mode:row.querySelector('.expiry-mode')?.value??'monthly'}
+      if(ev.target.classList.contains('expiry-day')) prev.day=ev.target.value
+      else prev.date=ev.target.value
+      expiryDrafts.set(id,prev)
+    }
+  }
 })
 
 container.addEventListener('pointerdown',ev=>{
@@ -721,6 +862,21 @@ function endPress(){
   }
 }
 for(const type of ['pointerup','pointercancel','blur'])window.addEventListener(type,endPress)
+container.addEventListener('pointerover',ev=>{
+  const tipBtn=ev.target.closest('[data-tip]')
+  if(tipBtn && !activePicker && !gesture) openPopover(tipBtn)
+})
+container.addEventListener('pointerout',ev=>{
+  const tipBtn=ev.target.closest('[data-tip]')
+  if(tipBtn && !ev.relatedTarget?.closest?.('.popover,[data-tip]')) closePopover()
+})
+container.addEventListener('focusin',ev=>{
+  const tipBtn=ev.target.closest('[data-tip]')
+  if(tipBtn && !activePicker) openPopover(tipBtn)
+})
+container.addEventListener('focusout',ev=>{
+  if(activeTip && !ev.relatedTarget?.closest?.('.popover,[data-tip]')) closePopover()
+})
 window.addEventListener('contextmenu',ev=>{
   ev.preventDefault()
   closePicker()

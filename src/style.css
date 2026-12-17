@@ -84,7 +84,42 @@ h3 { margin:18px 0 10px }
 [data-theme=light] .codex { --brand:#00865B }
 .panel { width:var(--width); height:var(--height); transform-origin:top center; padding:0 22px; display:grid; grid-template-rows:60px 92px 32px 48px minmax(0,1fr) 36px; overflow:hidden; border-radius:28px }
 .titlebar { cursor:move; padding:0 4px }
-.title-ring { width:19px; height:19px; background:url('../src-tauri/icons/icon.svg') center/contain no-repeat }
+.brand-lockup { display:inline-flex; align-items:center; gap:9px; margin:0; min-height:28px; line-height:1.35 }
+.brand-mark { width:24px; height:24px; flex:none; display:block; object-fit:contain; pointer-events:none }
+[data-theme=light] .brand-mark { filter:drop-shadow(0 1px 2px rgba(28, 24, 68, .22)) }
+.brand-wordmark {
+  display:inline-block;
+  font-family:"Segoe UI Variable Display", "Segoe UI Light", "Bahnschrift", "Segoe UI", sans-serif;
+  font-weight:300;
+  font-size:16px;
+  letter-spacing:.02em;
+  line-height:1.35;
+  padding:2px 0;
+  opacity:1;
+  text-shadow:none;
+  background:linear-gradient(
+    92deg,
+    #ffffff 0%,
+    #f4f3ff 45%,
+    #b8a8ff 70%,
+    #8c72ff 100%
+  );
+  -webkit-background-clip:text;
+  background-clip:text;
+  color:transparent;
+}
+:root[data-theme=light] .brand-wordmark {
+  background:linear-gradient(
+    92deg,
+    #241654 0%,
+    #38247a 46%,
+    #5538bf 74%,
+    #6344dd 100%
+  );
+  -webkit-background-clip:text;
+  background-clip:text;
+  color:transparent;
+}
 .controls { gap:7px }
 .controls button,.section-title>[data-action],.select-trigger,.pill { border:1px solid var(--line); background:var(--card); font-size:13px; padding:5px 13px; min-height:31px }
 .controls .control:not([aria-pressed]) { padding:6px; width:33px }
@@ -110,8 +145,28 @@ nav [aria-current],.activity-switch [aria-pressed=true] { background:var(--hover
 .body { padding:10px 4px 2px 0; margin-right:-4px; overscroll-behavior:contain }
 .glass { padding:10px 18px; border:1px solid var(--line); border-radius:20px; background:var(--card) }
 .glass+.glass { margin-top:10px }
-.membership-head,.account-head,.preview h2 { border-bottom:1px solid var(--line); padding-bottom:8px; margin-bottom:9px }
+.membership-head,.account-head { border-bottom:1px solid var(--line); padding-bottom:8px; margin-bottom:9px }
 .membership-head h2 { font-size:14px }
+.account-title { display:flex; align-items:center; gap:7px }
+.info-tip {
+  width:18px; height:18px; min-height:18px; padding:0;
+  border-radius:50%; border:1px solid var(--line);
+  background:var(--card); color:var(--muted);
+  font-size:11px; font-weight:600; line-height:1;
+  font-family:"Segoe UI", system-ui, sans-serif;
+  text-shadow:none; flex:none;
+}
+.info-tip:hover,.info-tip[aria-expanded=true] { background:var(--hover); color:var(--active); border-color:var(--edge) }
+.popover {
+  position:absolute; z-index:6; max-width:min(330px, calc(100vw - 24px));
+  padding:9px 12px; border-radius:12px;
+  background:var(--base); color:var(--active);
+  border:1px solid var(--edge); box-shadow:0 12px 32px #0006;
+  font-size:12px; line-height:1.5; text-shadow:none;
+  pointer-events:auto;
+}
+[data-theme=light] .popover { border-color:rgb(15 23 42/.18); box-shadow:0 10px 26px rgb(15 23 42/.16) }
+.popover p + p { margin-top:5px }
 .select { font-size:12px; color:var(--muted) }
 .select-trigger { padding:3px 10px; color:var(--active); min-height:26px; max-width:min(360px,42vw) }
 .select-trigger span,.picker button,dd,.metric strong,td,td small { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
@@ -152,7 +207,12 @@ dd { font-weight:600; margin-top:2px; font-size:15px; user-select:text }
 .window-quota strong { font-size:30px; letter-spacing:-.03em; line-height:1.35 }
 .track { height:7px; border-radius:8px; background:var(--track); overflow:hidden }
 .track i { display:block; background:var(--bar); height:100%; border-radius:inherit }
-.account .metrics { border-top:1px solid var(--line); padding-top:9px; margin-top:11px }
+.account.codex .track i { background:#1db57c }
+[data-theme=light] .account.codex .track i { background:#00865b }
+.account.agy .track i { background:#4cc2ff }
+[data-theme=light] .account.agy .track i { background:#1d4ed8 }
+.account .track i.low { background:#ff666b }
+.account .metrics { border-top:1px solid var(--line); padding-top:9px; margin-top:11px; grid-template-columns:repeat(4, minmax(0, 1fr)) minmax(0, 1.05fr) minmax(0, 1.18fr) }
 .metric strong,.metric span { display:block }
 .metric strong { font-size:17px; margin-top:2px }
 .activity-switch { display:flex; gap:2px }
@@ -169,9 +229,6 @@ dd { font-weight:600; margin-top:2px; font-size:15px; user-select:text }
 .legend { display:flex; flex-direction:column; align-items:center; gap:3px; line-height:14px }
 .legend i { width:10px; height:9px }
 .months { margin-top:5px }
-.preview-body { display:grid; grid-template-columns:3fr 1fr; align-items:center }
-.bars { height:40px; display:flex; align-items:end; gap:3px; padding-left:16px; border-left:1px solid var(--line) }
-.bars i { flex:1; height:var(--size); border-radius:2px; background:var(--bar) }
 input:not([type=checkbox]):not([type=range]) { padding:7px 12px; border:1px solid var(--line); border-radius:10px; background:var(--card) }
 input::placeholder { color:var(--muted) }
 .folder-form { display:flex; gap:10px; margin:12px 0 }
@@ -203,8 +260,8 @@ footer { padding:0 7px }
 }
 @media(max-width:760px) {
   .panel { padding:0 12px }
-
-
+  .account .metrics { grid-template-columns:repeat(4, minmax(0, .92fr)) minmax(0, 1.05fr) minmax(0, 1.24fr) }
+  .metric span { font-size:11px; white-space:nowrap }
   .metric strong { font-size:15px }
   .metric+.metric { padding-left:7px }
   .metric { padding-right:6px }
@@ -225,3 +282,20 @@ footer { padding:0 7px }
 .member-account dd { display:flex; align-items:center; gap:4px; white-space:normal; overflow-wrap:anywhere }
 .member-account .control { flex:none; color:var(--muted); width:23px; height:23px }
 .member-account .control:hover { background:var(--hover); color:var(--active) }
+
+.expiry-section { padding:16px 0 14px; border-bottom:1px solid var(--line); scroll-margin-top:12px }
+.expiry-section h3 { font-size:13px; line-height:1.45; margin:0; padding-top:2px }
+.expiry-list { display:flex; flex-direction:column; gap:10px; margin-top:10px }
+.expiry-row { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:var(--card) }
+.expiry-info { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1 1 200px }
+.expiry-info strong { display:flex; align-items:center; gap:6px; font-size:12.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.expiry-info small { font-size:11.5px; color:var(--muted) }
+.expiry-controls { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
+.expiry-mode { padding:5px 8px; border:1px solid var(--line); border-radius:8px; background:var(--base); color:inherit; font-size:12px; cursor:pointer }
+.expiry-field { display:inline-flex; align-items:center; gap:4px; font-size:12px; color:var(--muted) }
+.expiry-day { width:56px; padding:5px 8px !important; font-size:12px }
+.expiry-date { padding:4px 8px !important; font-size:12px; color-scheme:dark }
+[data-theme=light] .expiry-date { color-scheme:light }
+.expiry-none { font-size:12px; color:var(--muted); padding:0 6px }
+.expiry-save { padding:5px 11px; font-size:12px; min-height:28px }
+.expiry-status { color:#52c797; margin-top:6px }
