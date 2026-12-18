@@ -112,12 +112,13 @@ function control(action, label, text, state) {
   return '<button type="button" data-action="'+action+'" class="control" title="'+safe(label)+'" aria-label="'+safe(label)+'"'+
     (state === undefined ? '' : ' aria-pressed="'+state+'"')+'>'+text+'</button>'
 }
+function isLowQuota(n) { return Number.isFinite(n) && n >= 0 && n <= 1 }
 function quotaRow(label, q) {
   const n = q?.disabled ? null : q?.remaining
-  const low = n != null && n < 20 ? 'low' : ''
+  const low = isLowQuota(n) ? 'low' : ''
   return '<div class="window-quota"><div class="quota-meta"><span>'+label+'</span><small class="reset">'+
     (q?.disabled ? '停用' : '重置 '+time(q?.resetsAt))+'</small></div><strong>'+(q?.disabled?'—':safe(pct(n)))+
-    '</strong><div class="track" role="meter" aria-label="'+label+'" aria-valuemin="0" aria-valuemax="100"'+
+    '</strong><div class="track'+(low ? ' is-low' : '')+'" role="meter" aria-label="'+label+'" aria-valuemin="0" aria-valuemax="100"'+
     (n == null ? '' : ' aria-valuenow="'+n+'"')+'><i class="'+low+'" style="width:'+(n??0)+'%"></i></div></div>'
 }
 function stats(items) {
@@ -424,7 +425,7 @@ function ring(key,q,orb=false) {
   const value=Number.isFinite(n)?Math.min(100,Math.max(0,n)):null
   const arc=(length,cls)=>'<circle class="'+cls+'" cx="40" cy="40" r="36" pathLength="100" stroke-dasharray="'+length+' 100"/>'
   return '<span class="meter '+key+'"><svg viewBox="0 0 80 80" aria-hidden="true">'+
-    arc(100,'rail')+(value===null?'':arc(value,'progress')+(value<20?arc(Math.max(1.8,Math.min(4,value)),'low') :''))+
+    arc(100,'rail')+(value===null?'':arc(value,'progress')+(isLowQuota(n)?arc(Math.max(1.8,Math.min(4,value)),'low') :''))+
     '</svg>'+(orb?'<strong>'+safe(pct(value))+'</strong>':badge(key))+'</span>'+
     (orb?'':'<strong>'+safe(pct(value))+'</strong><small data-reset="'+(value===null?0:q.resetsAt||0)+'">'+(value===null?'—':countdown(q.resetsAt))+'</small>')
 }

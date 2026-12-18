@@ -30,6 +30,7 @@ function countdown(t) { if (!t) return '—'; let s=Math.floor(t-now); if (s<=0)
 function pct(n) { return Math.trunc(n)+'%'; }
 // 360px supersampled drawing; dense segments and explicit round end caps.
 function ring(value, col, disabled) {
+  const low=!disabled && Number.isFinite(value) && value>=0 && value<=1;
   const S=360, lw=36, c=180, r=157, ctx=new DrawContext(); ctx.size=new Size(S,S); ctx.opaque=false; ctx.respectScreenScale=false;
   function arc(f,color) {
     if (f<=0) return;
@@ -39,7 +40,7 @@ function ring(value, col, disabled) {
     ctx.setFillColor(color); for(const a of [-Math.PI/2,-Math.PI/2+2*Math.PI*f]) ctx.fillEllipse(new Rect(c+r*Math.cos(a)-lw/2,c+r*Math.sin(a)-lw/2,lw,lw));
   }
   arc(1,disabled ? offlineTrack : track);
-  if(value !== null){const f=Math.max(0,Math.min(1,value/100));arc(f,col);if(value<20){const a=-Math.PI/2+2*Math.PI*f;ctx.setFillColor(new Color('#FF453A'));ctx.fillEllipse(new Rect(c+r*Math.cos(a)-lw/2,c+r*Math.sin(a)-lw/2,lw,lw));}}
+  if(value !== null){const f=Math.max(0,Math.min(1,value/100));arc(f,col);if(low){const a=-Math.PI/2+2*Math.PI*f;ctx.setFillColor(new Color('#FF453A'));ctx.fillEllipse(new Rect(c+r*Math.cos(a)-lw/2,c+r*Math.sin(a)-lw/2,lw,lw));}}
   return ctx.getImage();
 }
 // Embedded transparent PNGs: OpenAI, official Antigravity, Claude; white then black.
@@ -62,7 +63,7 @@ function cell(row, model, win) {
   const enlarged=models.length<=2, width=small?61:(enlarged?72:46), size=small?(enlarged?48:25):(enlarged?68:37);
   const col=row.addStack(); col.layoutVertically(); col.centerAlignContent(); col.size=new Size(width,0);
   const ringRow=col.addStack(); ringRow.layoutHorizontally(); ringRow.size=new Size(width,0); ringRow.addSpacer();
-  const st=ringRow.addStack(); st.size=new Size(size,size); st.backgroundImage=ring(n,colors[index],false); st.centerAlignContent(); st.addSpacer();
+  const st=ringRow.addStack(); st.size=new Size(size,size); st.backgroundImage=ring(n===null ? null : q.remaining,colors[index],false); st.centerAlignContent(); st.addSpacer();
   const im=st.addImage(imgs[index]); im.imageSize=new Size(size*0.50,size*0.50); st.addSpacer();
   ringRow.addSpacer();
   col.addSpacer(1); centerText(col,n===null?'—':pct(n),Font.boldSystemFont(enlarged?(small?13:15):(small?10:11)),fg,width);

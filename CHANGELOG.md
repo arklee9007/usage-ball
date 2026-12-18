@@ -4,6 +4,12 @@
 
 ## [未发布]
 
+## [2.2.1] - 2026-12-18
+
+### Fixed
+
+- 修复剩余额度为 17% 或 2% 时误显示红弧的问题。桌面悬浮球、面板进度条和小组件仅在剩余额度为 0% 至 1%（含两端）时显示红色提醒。
+
 ## [2.2.0] - 2026-12-17
 
 ### Added
@@ -86,7 +92,8 @@
 - 首个 Windows 版本，提供桌面悬浮球和可展开的用量面板。
 - 支持 Codex 和反重力（Antigravity CLI）双 Agent 用量同步，展示额度、本机 Token 消耗和项目活动。
 
-[未发布]: https://github.com/arklee9007/usage-ball/compare/v2.2.0...main
+[未发布]: https://github.com/arklee9007/usage-ball/compare/v2.2.1...main
+[2.2.1]: https://github.com/arklee9007/usage-ball/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/arklee9007/usage-ball/compare/v2.1.0...v2.2.0
 [1.1.1]: https://github.com/arklee9007/usage-ball/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/arklee9007/usage-ball/compare/v1.0.1...v1.1.0

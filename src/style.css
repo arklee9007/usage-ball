@@ -207,10 +207,12 @@ dd { font-weight:600; margin-top:2px; font-size:15px; user-select:text }
 .window-quota strong { font-size:30px; letter-spacing:-.03em; line-height:1.35 }
 .track { height:7px; border-radius:8px; background:var(--track); overflow:hidden }
 .track i { display:block; background:var(--bar); height:100%; border-radius:inherit }
-.account.codex .track i { background:#1db57c }
-[data-theme=light] .account.codex .track i { background:#00865b }
-.account.agy .track i { background:#4cc2ff }
-[data-theme=light] .account.agy .track i { background:#1d4ed8 }
+.account.codex .track i:not(.low) { background:#1db57c }
+[data-theme=light] .account.codex .track i:not(.low) { background:#00865b }
+.account.agy .track i:not(.low) { background:#4cc2ff }
+[data-theme=light] .account.agy .track i:not(.low) { background:#1d4ed8 }
+.track.is-low { position:relative }
+.track.is-low::before { content:""; position:absolute; inset:0 auto 0 0; width:3px; background:#ff666b }
 .account .track i.low { background:#ff666b }
 .account .metrics { border-top:1px solid var(--line); padding-top:9px; margin-top:11px; grid-template-columns:repeat(4, minmax(0, 1fr)) minmax(0, 1.05fr) minmax(0, 1.18fr) }
 .metric strong,.metric span { display:block }

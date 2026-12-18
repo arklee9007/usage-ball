@@ -4224,7 +4224,7 @@ dependencies = [
 
 [[package]]
 name = "usage-ball"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "chrono",
  "chrono-tz",
