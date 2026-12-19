@@ -4,6 +4,8 @@
 
 Usage Ball 是一款 Windows 桌面悬浮球，可随时查看 Codex 和反重力（Antigravity CLI）的剩余额度、Token 消耗和项目活动。
 
+**图文使用教程：[UsageBall 使用教程 v2.2.1（PDF）](docs/usage-ball-tutorial-v2.2.1.pdf)**
+
 ## 功能
 
 - **低额度提醒（v2.2.1）**。悬浮球、面板进度条和小组件仅在剩余额度为 0% 至 1%（含两端）时标红。
